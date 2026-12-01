@@ -39,7 +39,11 @@ export type TreeFinding = { kind: "changed"; path: string } | { kind: "repositor
  * A worktree's uncommitted state. `deleted-only` means every change is a tracked file deleted from the working tree
  * and not staged (` D`), with nothing untracked: restoring those files from HEAD loses nothing.
  */
-export type LocalChanges = { kind: "clean" } | { kind: "deleted-only"; paths: string[] } | { kind: "dirty" };
+export type LocalChanges =
+  | { kind: "clean" }
+  | { kind: "deleted-only"; paths: string[] }
+  /** `reason` says why deletions alone still can't be restored safely */
+  | { kind: "dirty"; reason?: string };
 
 export interface WorktreeCheckOptions {
   /** The current time in milliseconds */
@@ -159,7 +163,7 @@ export function evaluateWorktree(
   try {
     const changes = facts.readLocalChanges(entry.path);
     if (changes.kind === "dirty") {
-      return keep("uncommitted changes");
+      return keep(changes.reason ?? "uncommitted changes");
     }
     if (changes.kind === "deleted-only") {
       restore = changes.paths;
