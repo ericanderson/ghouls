@@ -2,139 +2,103 @@
 
 <img src="logo.webp" alt="Ghouls Logo" width="200">
 
-The ghouls can help you.
+**Your local branch list is a graveyard. Ghouls clears it out.**
 
-# Breaking Changes
+Every merged pull request leaves a branch behind on your machine. Ghouls asks GitHub which pull requests were actually merged, checks each local branch against them, and deletes only the branches that are safely done. Branches with unpushed work, open pull requests or new commits stay put, and Ghouls tells you why.
 
-## v1.0.0 (from 0.1.x)
+```
+$ git branch
+  feat/dark-mode
+  feat/search-filters
+  fix/login-redirect
+  fix/typo-in-footer
+  chore/bump-deps
+  experiment/new-parser
+* main
 
-- **Command names have changed:**
-  - `prunePullRequests` → `remote`
-  - `pruneLocalBranches` → `local`
+$ ghouls local --force
+Found 5 local branches that can be safely deleted.
+Skipping 2 unsafe branches:
+  - main (current branch)
+  - experiment/new-parser (no merged PR)
 
-  If you have scripts using the old commands, please update them to use the new shorter names.
+Deleting 5 local branches:
+  💀 Deleted: feat/dark-mode (#212)
+  💀 Deleted: feat/search-filters (#219, squash/rebase-merged)
+  💀 Deleted: fix/login-redirect (#220, squash/rebase-merged)
+  💀 Deleted: fix/typo-in-footer (#224)
+  💀 Deleted: chore/bump-deps (#227, squash/rebase-merged)
+
+Summary:
+  👻 Successfully deleted: 5 local branches
+  Skipped (unsafe): 2
+
+$ git branch
+  experiment/new-parser
+* main
+```
+
+Without `--force`, you first get a list of those branches, all selected, to untick any you want to keep. Squash merges and rebase merges are handled too: those are the branches `git branch -d` refuses to delete.
 
 # Getting started
 
-## Install
-
-`pnpm add -g ghouls`
-
-## Authentication
-
-Ghouls uses GitHub CLI authentication. Make sure you have the GitHub CLI (`gh`) installed and authenticated:
+You need the [GitHub CLI](https://cli.github.com/) (`gh`), signed in with `gh auth login`. Ghouls uses its authentication, so there is nothing else to set up. If you don't have `gh` yet, see [Installing GitHub CLI](#installing-github-cli).
 
 ```bash
-# Authenticate with GitHub CLI
-gh auth login
+pnpm add -g ghouls
 ```
 
-That's it! Ghouls will automatically use your existing GitHub CLI authentication.
-
-## Installing GitHub CLI
-
-If you don't have GitHub CLI installed, here are the installation instructions for all platforms:
-
-### Windows
+Then, from inside any clone of a GitHub repository:
 
 ```bash
-# Using winget (recommended)
-winget install --id GitHub.cli
-
-# Using Chocolatey
-choco install gh
-
-# Using Scoop
-scoop install gh
+ghouls all --dry-run   # see what would be cleaned up, remote and local
+ghouls all             # pick what to delete, then delete it
 ```
 
-### macOS
+Nothing is deleted without you confirming it, unless you pass `--force`.
 
-```bash
-# Using Homebrew (recommended)
-brew install gh
+# What it does
 
-# Using MacPorts
-sudo port install gh
+| Command         | Cleans up                                          |
+| --------------- | -------------------------------------------------- |
+| `ghouls local`  | Local branches whose pull requests were merged     |
+| `ghouls remote` | Branches on GitHub whose pull requests were merged |
+| `ghouls all`    | Both: remote first, then local                     |
 
-# Using Conda
-conda install gh --channel conda-forge
-```
+Every command:
 
-### Linux
+- detects the repository from the current directory's remote (github.com and GitHub Enterprise), or takes one explicitly: `ghouls local myorg/myrepo`;
+- takes `--dry-run` to show what it would delete without deleting anything;
+- takes `--force` to skip the selection and delete everything that is safe;
+- takes `-v` / `--verbose` for scanning detail and, in a terminal, a progress bar.
 
-#### Ubuntu/Debian
+Errors and skip reasons are always shown, never only in verbose mode. Errors go to stderr; everything else goes to stdout.
 
-```bash
-# Add GitHub CLI repository
-curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
-sudo apt update
-sudo apt install gh
-```
+## Choosing what to delete
 
-#### Fedora/CentOS/RHEL
+Without `--dry-run` or `--force`, Ghouls lists the branches it can delete, all selected, so you can untick any you want to keep before confirming with **Enter**. Press **Escape** to cancel instead: nothing is deleted and Ghouls exits with status 0. **Ctrl+C** also deletes nothing, and exits with status 130.
 
-```bash
-sudo dnf install gh
-```
+The selection needs a terminal. When stdin is not one (a script or CI), Ghouls stops with an error unless you pass `--dry-run` or `--force`.
 
-#### Arch Linux
+In `ghouls all`, each phase shows its own selection. Cancelling either one stops the whole command: cancelling the remote selection means the local phase does not run, and cancelling the local selection deletes no local branches (remote branches you already confirmed stay deleted).
 
-```bash
-sudo pacman -S github-cli
-```
+## What makes a branch safe to delete
 
-#### openSUSE/SUSE
+A local branch is deleted only if all of these hold. Otherwise it is skipped, and the output says which check failed.
 
-```bash
-sudo zypper install gh
-```
+- **Its pull request was merged.** Closed-but-unmerged pull requests don't count.
+- **It still points at the pull request's head.** If you committed to the branch after the pull request was merged, it is kept (`SHA mismatch with PR head`).
+- **It has no unpushed commits.**
+- **It is not the current branch.**
+- **It is not protected.** By default `main`, `master`, `develop`, `dev`, `staging`, `production`, `prod`, release branches and hotfix branches are protected, and you can change the list (see [Configuration](#configuration)).
 
-For other platforms and more installation options, visit: https://cli.github.com/
+Ghouls deletes with `git branch -d` first. Git refuses squash- and rebase-merged branches whose remote branch is gone, because their commits never land on the base branch. For those, Ghouls force-deletes (`git branch -D`), but only if the branch still points at the merged pull request's head, and never a branch checked out in a worktree. The output marks these as `squash/rebase-merged`.
 
-# Commands
+`ghouls remote` deletes a branch on GitHub only if its pull request was merged and the branch is not protected.
 
-## Output Modes
+## More example output
 
-Ghouls supports two output modes to suit different use cases:
-
-- **Default mode**: Shows what matters - which branches can be deleted, which local branches are skipped and why, each deletion, errors, and a summary that states how many branches were deleted and how many failed. Ideal for scripts and everyday use.
-- **Verbose mode** (`-v` or `--verbose`): Adds scanning detail (how many branches and merged pull requests were checked) and, when run in a terminal, a progress bar. Useful for debugging or understanding what the tool is doing.
-
-All commands support both output modes. Errors and skip reasons are always shown, never only in verbose mode. Errors are written to stderr; everything else goes to stdout.
-
-## Delete remote branches
-
-Safely deletes remote branches that have been merged via pull requests. Protected branches (see [Configuration](#configuration)) are never deleted.
-
-Run from within a git repository (auto-detects repo):
-
-```bash
-ghouls remote --dry-run
-```
-
-For detailed output including progress information, use the verbose flag:
-
-```bash
-ghouls remote --dry-run --verbose
-# or
-ghouls remote --dry-run -v
-```
-
-The auto-detection feature works with both github.com and GitHub Enterprise repositories, automatically detecting the repository owner/name from the remote URL.
-
-Or specify a repository explicitly:
-
-```bash
-ghouls remote --dry-run myorg/myrepo
-```
-
-### Interactive Mode
-
-Without `--dry-run` or `--force`, `ghouls remote` lists the branches it can delete, all selected, so you can untick any you want to keep before confirming with **Enter**. Press **Escape** to cancel instead: nothing is deleted and ghouls exits with status 0. **Ctrl+C** also deletes nothing, and exits with status 130. The selection needs a terminal: when stdin is not one (a script or CI), ghouls stops with an error unless you pass `--dry-run` or `--force`.
-
-### Example Output
+`ghouls remote --dry-run`:
 
 ```
 $ ghouls remote --dry-run myorg/myrepo
@@ -149,145 +113,7 @@ Summary:
   Would delete: 3 remote branches
 ```
 
-## Delete local branches
-
-Safely deletes local branches that have been merged via pull requests. This command includes comprehensive safety checks to protect important branches and work in progress.
-
-Run from within a git repository (auto-detects repo):
-
-```bash
-ghouls local --dry-run
-```
-
-For detailed output including progress information, use the verbose flag:
-
-```bash
-ghouls local --dry-run --verbose
-# or
-ghouls local --dry-run -v
-```
-
-Or specify a repository explicitly:
-
-```bash
-ghouls local --dry-run myorg/myrepo
-```
-
-### Interactive Mode
-
-Without `--dry-run` or `--force`, `ghouls local` lists the branches it can delete, all selected, so you can untick any you want to keep before confirming with **Enter**. Press **Escape** to cancel instead: nothing is deleted and ghouls exits with status 0. **Ctrl+C** also deletes nothing, and exits with status 130. The selection needs a terminal: when stdin is not one (a script or CI), ghouls stops with an error unless you pass `--dry-run` or `--force`.
-
-### Safety Features
-
-The `local` command includes several safety checks to prevent accidental deletion of important branches:
-
-- **Current branch protection**: Never deletes the currently checked out branch
-- **Protected branch names**: By default protects `main`, `master`, `develop`, `dev`, `staging`, `production`, and `prod` branches
-- **Release and hotfix branch protection**: By default protects release branches (`release/**`, `release-*`, `release-*/**`) and hotfix branches (`hotfix/**`), including nested names such as `release/2024/q1`
-- **Configurable**: The protected list can be changed per repository or per user; `main`, `master` and the repository's default branch stay protected regardless (see [Configuration](#configuration))
-- **SHA verification**: Only deletes branches where the local SHA matches the pull request head SHA
-- **Merge verification**: Only considers pull requests that were actually merged (not just closed)
-- **Unpushed commits protection**: Skips branches that have unpushed commits
-- **Squash and rebase merges**: Deletes with `git branch -d` first. Git refuses squash- and rebase-merged branches whose remote branch is gone, because their commits never land on the base branch. For those, ghouls force-deletes (`git branch -D`), but only if the branch still points at the merged pull request's head, and never a branch checked out in a worktree. The output marks these as `squash/rebase-merged`
-- **Dry-run mode**: Use `--dry-run` to see what would be deleted without making changes
-
-### Example Output
-
-```
-$ ghouls local --dry-run
-Found 3 local branches that can be safely deleted.
-Skipping 4 unsafe branches:
-  - main (protected branch)
-  - feature/wip-work (2 unpushed commits)
-  - fix/critical-bug (current branch)
-  - fix/emergency (SHA mismatch with PR head)
-
-Would delete 3 local branches:
-  [DRY RUN] Would delete: feature/user-auth (#123)
-  [DRY RUN] Would delete: fix/typo-fix (#124)
-  [DRY RUN] Would delete: refactor/cleanup (#125)
-
-Summary:
-  Would delete: 3 local branches
-  Skipped (unsafe): 4
-```
-
-When nothing can be deleted, the skipped branches and their reasons are still listed:
-
-```
-$ ghouls local
-No local branches are safe to delete.
-Skipping 2 unsafe branches:
-  - main (current branch)
-  - feature/wip-work (2 unpushed commits)
-```
-
-With `--verbose`, the output starts with the scanning detail:
-
-```
-$ ghouls local --dry-run --verbose
-Scanning for local branches that can be safely deleted...
-Found 7 local branches
-Fetching merged pull requests from GitHub...
-Found 42 merged pull requests
-Found 3 local branches that can be safely deleted.
-...
-```
-
-If a branch cannot be deleted, the error is printed (to stderr) and the summary counts the failure:
-
-```
-$ ghouls local --force
-Found 2 local branches that can be safely deleted.
-
-Deleting 2 local branches:
-  Error deleting feature/user-auth: <error from git>
-  💀 Deleted: fix/typo-fix (#124)
-
-Summary:
-  👻 Successfully deleted: 1 local branch
-  Failed to delete: 1 local branch (see errors above)
-  Skipped (unsafe): 0
-```
-
-## Delete both remote and local branches
-
-The `all` command combines both remote and local branch cleanup in a single operation, running them in sequence for maximum efficiency.
-
-Run from within a git repository (auto-detects repo):
-
-```bash
-ghouls all --dry-run
-```
-
-For detailed output including progress information, use the verbose flag:
-
-```bash
-ghouls all --dry-run --verbose
-# or
-ghouls all --dry-run -v
-```
-
-Or specify a repository explicitly:
-
-```bash
-ghouls all --dry-run myorg/myrepo
-```
-
-### Interactive Mode
-
-Without `--dry-run` or `--force`, each phase shows its own selection, as `ghouls remote` and `ghouls local` do. Pressing **Escape** in either one stops the whole command and returns you to the shell with status 0: cancelling the remote selection means the local phase does not run, and cancelling the local selection deletes no local branches (remote branches you already confirmed stay deleted). **Ctrl+C** stops the same way, with status 130.
-
-### Execution Order
-
-The command executes in two phases:
-
-1. **Remote cleanup**: Deletes merged remote branches first
-2. **Local cleanup**: Then deletes corresponding local branches
-
-Even if one phase encounters errors, the command will continue with the next phase to ensure maximum cleanup.
-
-### Example Output
+`ghouls all --force`:
 
 ```
 $ ghouls all --force
@@ -322,35 +148,39 @@ Local cleanup: ✅ Success
 👻 All cleanup operations completed successfully!
 ```
 
-# Development
+If one phase of `ghouls all` hits errors, the other phase still runs.
 
-## Testing
+With `--verbose`, the output starts with the scanning detail:
 
-The project uses Vitest for comprehensive unit testing.
-
-### Run tests
-
-```bash
-pnpm test
+```
+$ ghouls local --dry-run --verbose
+Scanning for local branches that can be safely deleted...
+Found 7 local branches
+Fetching merged pull requests from GitHub...
+Found 42 merged pull requests
+Found 3 local branches that can be safely deleted.
+...
 ```
 
-### Run tests in watch mode
+If a branch cannot be deleted, the error is printed (to stderr) and the summary counts the failure:
 
-```bash
-pnpm test:watch
 ```
+$ ghouls local --force
+Found 2 local branches that can be safely deleted.
 
-### Generate coverage reports
+Deleting 2 local branches:
+  Error deleting feature/user-auth: <error from git>
+  💀 Deleted: fix/typo-fix (#124)
 
-```bash
-pnpm test:coverage
+Summary:
+  👻 Successfully deleted: 1 local branch
+  Failed to delete: 1 local branch (see errors above)
+  Skipped (unsafe): 0
 ```
-
-The test suite includes comprehensive unit tests covering all core functionality, utilities, and edge cases.
 
 # Configuration
 
-Ghouls supports optional configuration to customize which branches are protected from deletion. The same rules apply to `ghouls remote`, `ghouls local` and `ghouls all`.
+Configuration is optional. It changes which branches are protected from deletion, and the same rules apply to `ghouls remote`, `ghouls local` and `ghouls all`.
 
 ## Configuration File Locations
 
@@ -474,3 +304,79 @@ The placeholder must be spelled exactly `$GHOULS_DEFAULT`. An entry that starts 
   "protectedBranches": ["$GHOULS_DEFAULT"]
 }
 ```
+
+# Installing GitHub CLI
+
+Ghouls needs the GitHub CLI (`gh`), installed and signed in (`gh auth login`). Here are the installation instructions for common platforms.
+
+### Windows
+
+```bash
+# Using winget (recommended)
+winget install --id GitHub.cli
+
+# Using Chocolatey
+choco install gh
+
+# Using Scoop
+scoop install gh
+```
+
+### macOS
+
+```bash
+# Using Homebrew (recommended)
+brew install gh
+
+# Using MacPorts
+sudo port install gh
+
+# Using Conda
+conda install gh --channel conda-forge
+```
+
+### Linux
+
+#### Ubuntu/Debian
+
+```bash
+# Add GitHub CLI repository
+curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+sudo apt update
+sudo apt install gh
+```
+
+#### Fedora/CentOS/RHEL
+
+```bash
+sudo dnf install gh
+```
+
+#### Arch Linux
+
+```bash
+sudo pacman -S github-cli
+```
+
+#### openSUSE/SUSE
+
+```bash
+sudo zypper install gh
+```
+
+For other platforms and more installation options, visit: https://cli.github.com/
+
+# Development
+
+The project uses TypeScript, pnpm and [Vitest](https://vitest.dev/).
+
+```bash
+pnpm install         # install dependencies
+pnpm compile         # build
+pnpm test            # run the tests
+pnpm test:watch      # run the tests in watch mode
+pnpm test:coverage   # generate a coverage report
+```
+
+Pull request titles must follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat: ...`, `fix: ...`, `docs: ...`). CI checks this, and merging to `main` releases a new version based on it.
