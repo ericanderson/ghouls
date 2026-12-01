@@ -1,11 +1,15 @@
+import { homedir } from "node:os";
+import { isAbsolute, relative, sep } from "node:path";
 import ProgressBar from "progress";
 import type { CommandModule } from "yargs";
 import { getEffectiveConfig } from "../config/getEffectiveConfig.js";
 import { OctokitPlus, PullRequest } from "../OctokitPlus.js";
 import {
   type ClosedPullRequestBackups,
+  CURRENT_BRANCH_REASON,
   filterSafeBranches,
   isPullRequestMerged,
+  PROTECTED_BRANCH_REASON,
   type SafetyCheckResult,
 } from "../utils/branchSafetyChecks.js";
 import { loadConfig } from "../utils/configLoader.js";
@@ -17,8 +21,10 @@ import {
   forceDeleteBranchAtSha,
   getCurrentBranch,
   getLocalBranches,
+  getRepositoryRoot,
   isAncestorCommit,
   isGitRepository,
+  type LocalBranch,
   readDefaultBranchHistory,
 } from "../utils/localGitOperations.js";
 import {
@@ -67,6 +73,66 @@ function describeMerge(matchingPR: PullRequest | undefined, safetyCheck: SafetyC
     parts.push(`kept in ${safetyCheck.keptIn}`);
   }
   return parts.length > 0 ? parts.join(", ") : "no PR";
+}
+
+/**
+ * A worktree path as short as it can be while still clear: relative to the repository when inside it or next to it,
+ * with `~` when under the home folder, absolute otherwise.
+ */
+export function displayPath(path: string, repoRoot: string | undefined, home: string | undefined): string {
+  if (repoRoot) {
+    const fromRepo = relative(repoRoot, path);
+    if (!isAbsolute(fromRepo) && !fromRepo.startsWith(`..${sep}..`)) {
+      return fromRepo;
+    }
+  }
+  if (home) {
+    const fromHome = relative(home, path);
+    if (!isAbsolute(fromHome) && !fromHome.startsWith("..")) {
+      return `~${sep}${fromHome}`;
+    }
+  }
+  return path;
+}
+
+/**
+ * The kept branches as grouped lines: protected (current branch and protected names), checked out in a worktree (with
+ * the worktree's path), and everything else (with its reason). Each group gives its count, and names line up.
+ */
+export function formatKeptBranches(
+  kept: Array<{ branch: LocalBranch; safetyCheck: SafetyCheckResult }>,
+  repoRoot: string | undefined,
+  home: string | undefined,
+): string[] {
+  const groups: Array<{ title: string; rows: Array<[string, string]> }> = [
+    { title: "protected", rows: [] },
+    { title: "checked out in a worktree", rows: [] },
+    { title: "other", rows: [] },
+  ];
+  for (const { branch, safetyCheck } of kept) {
+    const reason = safetyCheck.reason ?? "";
+    if (reason === CURRENT_BRANCH_REASON || reason === PROTECTED_BRANCH_REASON) {
+      groups[0].rows.push([branch.name, reason]);
+    } else if (branch.worktreePath && reason.startsWith("checked out in worktree")) {
+      groups[1].rows.push([branch.name, displayPath(branch.worktreePath, repoRoot, home)]);
+    } else {
+      groups[2].rows.push([branch.name, reason]);
+    }
+  }
+
+  const lines: string[] = [];
+  for (const { title, rows } of groups) {
+    if (rows.length === 0) {
+      continue;
+    }
+    const hint = title === "checked out in a worktree" ? ", run `ghouls worktrees` to clean these up" : "";
+    lines.push("", `Kept: ${title} (${rows.length})${hint}`);
+    const width = Math.max(...rows.map(([name]) => name.length));
+    for (const [name, detail] of rows) {
+      lines.push(`  ${name.padEnd(width)}  ${detail}`);
+    }
+  }
+  return lines;
 }
 
 export const pruneLocalBranchesCommand: CommandModule = {
@@ -232,12 +298,10 @@ class PruneLocalBranches {
       output(`Found ${countBranches(safeBranches.length, "local")} that can be safely deleted.`);
     }
 
-    // Always say why a branch is kept: a skip is a refusal, so it is never hidden behind --verbose
-    if (unsafeBranches.length > 0) {
-      output(`Skipping ${countBranches(unsafeBranches.length, "unsafe")}:`);
-      for (const { branch, safetyCheck } of unsafeBranches) {
-        output(`  - ${branch.name} (${safetyCheck.reason})`);
-      }
+    // Always say why a branch is kept: a skip is a refusal, so it is never hidden behind --verbose. Grouped, so the
+    // few that need a decision aren't lost among protected branches and branches held by worktrees.
+    for (const line of formatKeptBranches(unsafeBranches, getRepositoryRoot() ?? undefined, homedir())) {
+      output(line);
     }
 
     if (safeBranches.length === 0) {
@@ -352,7 +416,7 @@ class PruneLocalBranches {
       summaryItems.push(`Failed to delete: ${countBranches(errorCount, "local")} (see errors above)`);
     }
 
-    summaryItems.push(`Skipped (unsafe): ${unsafeBranches.length}`);
+    summaryItems.push(`Kept: ${unsafeBranches.length}`);
 
     outputSummary(summaryItems);
   }
