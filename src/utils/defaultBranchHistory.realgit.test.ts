@@ -6,7 +6,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { deleteMergedBranch } from "../commands/PruneLocalBranches.js";
 import { getEffectiveConfig } from "../config/getEffectiveConfig.js";
 import { filterSafeBranches } from "./branchSafetyChecks.js";
-import { type DefaultBranchHistory, getLocalBranches, readDefaultBranchHistory } from "./localGitOperations.js";
+import {
+  type DefaultBranchHistory,
+  getLocalBranches,
+  isAncestorCommit,
+  readDefaultBranchHistory,
+  readRemoteBranches,
+} from "./localGitOperations.js";
 
 // Real git in throwaway repositories: a bare "origin", an "upstream" clone where merges land, and the user's clone.
 // No pull requests at all, so every branch found safe here is safe because origin/main holds it.
@@ -123,5 +129,39 @@ describe("branches origin's default branch already holds, with real git", () => 
     const result = readDefaultBranchHistory("trunk");
 
     expect(result).toHaveProperty("error");
+  });
+
+  it("deletes a branch origin still has, but not one whose branch on origin is gone behind a stale ref", () => {
+    // Pushed, never merged (a PR closed without merging)
+    git(clone, "switch", "-q", "-c", "abandoned", "main");
+    commitFile(clone, "abandoned.txt");
+    git(clone, "push", "-q", "origin", "abandoned");
+    // Pushed, then deleted on origin by someone else; the clone still has a stale origin/deleted-upstream ref
+    git(clone, "switch", "-q", "-c", "deleted-upstream", "main");
+    commitFile(clone, "deleted.txt");
+    git(clone, "push", "-q", "origin", "deleted-upstream");
+    git(upstream, "push", "-q", "origin", "--delete", "deleted-upstream");
+    git(clone, "switch", "-q", "main");
+    expect(git(clone, "branch", "-r", "--list", "origin/deleted-upstream")).toContain("origin/deleted-upstream");
+
+    const branches = readRemoteBranches();
+    if ("error" in branches) {
+      throw new Error(branches.error);
+    }
+    const remote = { branches, openPullRequests: new Map<string, number>(), isAncestor: isAncestorCommit };
+    const result = Object.fromEntries(
+      filterSafeBranches(getLocalBranches(), "main", new Map(), getEffectiveConfig(), read(), remote).map(
+        ({ branch, safetyCheck }) => [branch.name, safetyCheck],
+      ),
+    );
+
+    expect(result.abandoned).toEqual({ safe: true, keptOn: "origin/abandoned" });
+    expect(result["deleted-upstream"]).toEqual({ safe: false, reason: "no merged PR" });
+  });
+
+  it("reports why it can't list origin's branches", () => {
+    git(clone, "remote", "set-url", "origin", join(root, "missing.git"));
+
+    expect(readRemoteBranches()).toHaveProperty("error");
   });
 });
