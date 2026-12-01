@@ -113,6 +113,10 @@ Or specify a repository explicitly:
 ghouls remote --dry-run myorg/myrepo
 ```
 
+### Interactive Mode
+
+Without `--dry-run` or `--force`, `ghouls remote` lists the branches it can delete, all selected, so you can untick any you want to keep before confirming with **Enter**. Press **Escape** to cancel instead: nothing is deleted and ghouls exits with status 0. **Ctrl+C** also deletes nothing, and exits with status 130. The selection needs a terminal: when stdin is not one (a script or CI), ghouls stops with an error unless you pass `--dry-run` or `--force`.
+
 ```
 $ ghouls remote myorg/myrepo
 #1871 - Deleting remote: heads/fix/fe-nits
@@ -137,6 +141,10 @@ Or specify a repository explicitly:
 ```bash
 ghouls local --dry-run myorg/myrepo
 ```
+
+### Interactive Mode
+
+Without `--dry-run` or `--force`, `ghouls local` lists the branches it can delete, all selected, so you can untick any you want to keep before confirming with **Enter**. Press **Escape** to cancel instead: nothing is deleted and ghouls exits with status 0. **Ctrl+C** also deletes nothing, and exits with status 130. The selection needs a terminal: when stdin is not one (a script or CI), ghouls stops with an error unless you pass `--dry-run` or `--force`.
 
 ### Safety Features
 
@@ -196,6 +204,10 @@ Or specify a repository explicitly:
 ```bash
 ghouls all --dry-run myorg/myrepo
 ```
+
+### Interactive Mode
+
+Without `--dry-run` or `--force`, each phase shows its own selection, as `ghouls remote` and `ghouls local` do. Pressing **Escape** in either one stops the whole command and returns you to the shell with status 0: cancelling the remote selection means the local phase does not run, and cancelling the local selection deletes no local branches (remote branches you already confirmed stay deleted). **Ctrl+C** stops the same way, with status 130.
 
 ### Execution Order
 

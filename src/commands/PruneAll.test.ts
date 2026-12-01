@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import { isGitRepository } from "../utils/localGitOperations.js";
+import { PromptCancelledError, withCancelHandling } from "../utils/promptWithCancel.js";
 import { pruneAllCommand } from "./PruneAll.js";
 
 // Mock all dependencies
@@ -57,6 +58,7 @@ describe("PruneAll", () => {
     consoleLogSpy.mockRestore();
     consoleErrorSpy.mockRestore();
     processExitSpy.mockRestore();
+    process.exitCode = undefined;
   });
 
   describe("Repository Detection", () => {
@@ -210,6 +212,50 @@ describe("PruneAll", () => {
       }
 
       expect(processExitSpy).toHaveBeenCalledWith(0);
+    });
+  });
+
+  describe("Cancellation", () => {
+    const args = { dryRun: false, force: false };
+
+    it("stops without running local cleanup when the remote selection is cancelled with Escape", async () => {
+      vi.mocked(prunePullRequestsCommand.handler!).mockRejectedValueOnce(new PromptCancelledError("escape"));
+
+      await expect(pruneAllCommand.handler!(args)).rejects.toBeInstanceOf(PromptCancelledError);
+
+      expect(pruneLocalBranchesCommand.handler).not.toHaveBeenCalled();
+      expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("Phase 2"));
+      expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("Success"));
+      expect(consoleErrorSpy).not.toHaveBeenCalledWith(expect.stringContaining("failed"));
+    });
+
+    it("does not report success when the local selection is cancelled", async () => {
+      vi.mocked(pruneLocalBranchesCommand.handler!).mockRejectedValueOnce(new PromptCancelledError("escape"));
+
+      await expect(pruneAllCommand.handler!(args)).rejects.toBeInstanceOf(PromptCancelledError);
+
+      expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("Success"));
+      expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("completed successfully"));
+    });
+
+    it("returns to the shell with exit code 0 after Escape", async () => {
+      vi.mocked(prunePullRequestsCommand.handler!).mockRejectedValueOnce(new PromptCancelledError("escape"));
+
+      await withCancelHandling(pruneAllCommand).handler!(args);
+
+      expect(pruneLocalBranchesCommand.handler).not.toHaveBeenCalled();
+      expect(processExitSpy).not.toHaveBeenCalled();
+      expect(process.exitCode).toBeUndefined();
+      expect(consoleLogSpy).toHaveBeenCalledWith("\nOperation cancelled by user.");
+    });
+
+    it("exits 130 on Ctrl+C without running local cleanup", async () => {
+      vi.mocked(prunePullRequestsCommand.handler!).mockRejectedValueOnce(new PromptCancelledError("interrupt"));
+
+      await withCancelHandling(pruneAllCommand).handler!(args);
+
+      expect(pruneLocalBranchesCommand.handler).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(130);
     });
   });
 

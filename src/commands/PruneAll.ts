@@ -2,6 +2,7 @@ import type { CommandModule } from "yargs";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import { isGitRepository } from "../utils/localGitOperations.js";
+import { PromptCancelledError } from "../utils/promptWithCancel.js";
 
 export const pruneAllCommand: CommandModule = {
   handler: async (args: any) => {
@@ -51,6 +52,10 @@ export const pruneAllCommand: CommandModule = {
       });
       remoteSuccess = true;
     } catch (error) {
+      if (error instanceof PromptCancelledError) {
+        // The user backed out: stop here rather than going on to delete local branches
+        throw error;
+      }
       remoteError = error instanceof Error ? error : new Error(String(error));
       console.error(`\n❌ Remote cleanup failed: ${remoteError.message}`);
     }
@@ -66,6 +71,9 @@ export const pruneAllCommand: CommandModule = {
       });
       localSuccess = true;
     } catch (error) {
+      if (error instanceof PromptCancelledError) {
+        throw error;
+      }
       localError = error instanceof Error ? error : new Error(String(error));
       console.error(`\n❌ Local cleanup failed: ${localError.message}`);
     }

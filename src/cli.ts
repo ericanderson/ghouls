@@ -4,6 +4,7 @@ import { hideBin } from "yargs/helpers";
 import { pruneAllCommand } from "./commands/PruneAll.js";
 import { pruneLocalBranchesCommand } from "./commands/PruneLocalBranches.js";
 import { prunePullRequestsCommand } from "./commands/PrunePullRequests.js";
+import { withCancelHandling } from "./utils/promptWithCancel.js";
 sourceMapSupport.install();
 
 export default function cli() {
@@ -11,8 +12,8 @@ export default function cli() {
   yargs(hideBin(process.argv))
     .usage("$0 <cmd> [args]")
     .demandCommand()
-    .command(prunePullRequestsCommand)
-    .command(pruneLocalBranchesCommand)
-    .command(pruneAllCommand)
+    .command(withCancelHandling(prunePullRequestsCommand))
+    .command(withCancelHandling(pruneLocalBranchesCommand))
+    .command(withCancelHandling(pruneAllCommand))
     .help().argv;
 }

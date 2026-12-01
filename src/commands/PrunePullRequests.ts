@@ -1,4 +1,3 @@
-import inquirer from "inquirer";
 import ProgressBar from "progress";
 import type { CommandModule } from "yargs";
 import { type EffectiveConfig, getEffectiveConfig } from "../config/getEffectiveConfig.js";
@@ -8,6 +7,7 @@ import { loadConfig } from "../utils/configLoader.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import { ownerAndRepoMatch } from "../utils/ownerAndRepoMatch.js";
+import { promptWithCancel } from "../utils/promptWithCancel.js";
 
 export const prunePullRequestsCommand: CommandModule = {
   handler: async (args: any) => {
@@ -134,11 +134,12 @@ class PrunePullRequest {
         };
       });
 
-      const { selected } = await inquirer.prompt([
+      // Escape or Ctrl+C rejects with PromptCancelledError, which ends the command before anything is deleted
+      const { selected } = await promptWithCancel<{ selected: string[] }>([
         {
           type: "checkbox",
           name: "selected",
-          message: "Select remote branches to delete:",
+          message: "Select remote branches to delete (Escape to cancel):",
           choices,
           pageSize: 20,
         },
