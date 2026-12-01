@@ -1,0 +1,425 @@
+import { execaSync } from "execa";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PullRequest } from "../OctokitPlus.js";
+import { PromptCancelledError, promptWithCancel } from "../utils/promptWithCancel.js";
+import type { ProcessInfo } from "../utils/worktreeOperations.js";
+import { PruneWorktrees } from "./PruneWorktrees.js";
+
+// These tests run real git in throwaway repositories under the OS temp directory: a bare "origin" standing in for
+// GitHub, an "upstream" clone where pull requests get merged, and the user's clone with its worktrees. Only the
+// GitHub API, the clock and the process list are faked.
+
+vi.mock("../utils/promptWithCancel.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../utils/promptWithCancel.js")>()),
+  promptWithCancel: vi.fn(),
+}));
+
+const HOUR = 60 * 60 * 1000;
+/** Runs pretend this much time has passed, so files written by the test count as idle */
+const HOURS_LATER = 100;
+
+let root: string;
+let origin: string;
+let upstream: string;
+let clone: string;
+let defaultBranch: string;
+let logSpy: ReturnType<typeof vi.spyOn>;
+let errorSpy: ReturnType<typeof vi.spyOn>;
+
+const git = (cwd: string, ...args: string[]) =>
+  execaSync(
+    "git",
+    ["-c", "user.name=ghouls-test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args],
+    { cwd },
+  ).stdout.trim();
+
+const commitFile = (cwd: string, name: string, content = `${name}\n`) => {
+  writeFileSync(join(cwd, name), content);
+  git(cwd, "add", name);
+  git(cwd, "commit", "-q", "-m", `add ${name}`);
+  return git(cwd, "rev-parse", "HEAD");
+};
+
+const setupRepos = (branch: string) => {
+  defaultBranch = branch;
+  root = realpathSync(mkdtempSync(join(tmpdir(), "ghouls-worktrees-")));
+  origin = join(root, "origin.git");
+  upstream = join(root, "upstream");
+  clone = join(root, "clone");
+
+  git(root, "init", "-q", "--bare", "-b", branch, origin);
+  git(root, "clone", "-q", origin, upstream);
+  commitFile(upstream, "base.txt");
+  git(upstream, "push", "-q", "origin", branch);
+  git(root, "clone", "-q", origin, clone);
+};
+
+/** A worktree of the user's clone on a new branch, with one commit of its own unless `commit` is false */
+const addWorktree = (name: string, { commit = true, start = defaultBranch } = {}) => {
+  const path = join(root, "worktrees", name);
+  git(clone, "worktree", "add", "-q", "-b", name, path, start);
+  const head = commit ? commitFile(path, `${name}.txt`) : git(path, "rev-parse", "HEAD");
+  return { path, head };
+};
+
+/** Pushes a worktree's branch and merges it on "GitHub", the way the merge button would */
+const mergeOnGitHub = (worktreePath: string, branch: string, how: "merge" | "squash") => {
+  git(worktreePath, "push", "-q", "origin", branch);
+  git(upstream, "pull", "-q", "--ff-only", "origin", defaultBranch);
+  git(upstream, "fetch", "-q", "origin", branch);
+  if (how === "merge") {
+    git(upstream, "merge", "-q", "--no-ff", "-m", `Merge ${branch}`, "FETCH_HEAD");
+  } else {
+    git(upstream, "merge", "-q", "--squash", "FETCH_HEAD");
+    git(upstream, "commit", "-q", "-m", `${branch} (squashed)`);
+  }
+  git(upstream, "push", "-q", "origin", defaultBranch);
+};
+
+const mergedPR = (number: number, ref: string, sha: string) =>
+  ({
+    number,
+    state: "closed",
+    head: { ref, sha, label: `owner:${ref}`, repo: null },
+    merged_at: "2026-11-01T00:00:00Z",
+    merge_commit_sha: "f".repeat(40),
+  }) as PullRequest;
+
+interface RunOptions {
+  dryRun?: boolean;
+  force?: boolean;
+  pullRequests?: PullRequest[];
+  processes?: ProcessInfo[];
+  cwd?: string;
+}
+
+const runGhouls = ({ dryRun = false, force = true, pullRequests = [], processes = [], cwd = clone }: RunOptions = {}) =>
+  new PruneWorktrees(
+    {
+      getDefaultBranch: async () => defaultBranch,
+      getPullRequests: async function*() {
+        yield* pullRequests;
+      },
+    } as any,
+    dryRun,
+    force,
+    "owner",
+    "repo",
+    { cwd, now: () => Date.now() + HOURS_LATER * HOUR, listProcesses: () => processes },
+  ).perform();
+
+const stdout = () => logSpy.mock.calls.map((call: unknown[]) => call.join(" ")).join("\n");
+const stderr = () => errorSpy.mock.calls.map((call: unknown[]) => call.join(" ")).join("\n");
+const listedWorktrees = () =>
+  git(clone, "worktree", "list", "--porcelain")
+    .split("\n")
+    .filter(line => line.startsWith("worktree "))
+    .map(line => line.slice("worktree ".length));
+
+describe("ghouls worktrees with real git", () => {
+  beforeEach(() => {
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(promptWithCancel).mockReset();
+    setupRepos("main");
+  });
+
+  afterEach(() => {
+    logSpy.mockRestore();
+    errorSpy.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("removes a worktree merged with a merge commit, and keeps its branch and the main worktree", async () => {
+    const { path } = addWorktree("feat-merged");
+    mergeOnGitHub(path, "feat-merged", "merge");
+
+    await runGhouls();
+
+    expect(existsSync(path)).toBe(false);
+    expect(listedWorktrees()).toEqual([clone]);
+    expect(git(clone, "branch", "--list", "feat-merged")).toContain("feat-merged");
+    expect(stdout()).toContain(`💀 Removed: ${path} (feat-merged)`);
+    expect(stdout()).toContain(`  - ${clone} (main, main worktree)`);
+    expect(stdout()).toContain("👻 Successfully removed: 1 worktree");
+  });
+
+  it("finds a merge it only learns about by fetching origin", async () => {
+    const { path } = addWorktree("feat-fetched");
+    mergeOnGitHub(path, "feat-fetched", "merge");
+    // The clone has not fetched since the merge
+    expect(git(clone, "branch", "-r", "--contains", git(path, "rev-parse", "HEAD"))).not.toContain("origin/main");
+
+    await runGhouls();
+
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("removes a squash-merged worktree whose HEAD is the merged PR's head", async () => {
+    const { path, head } = addWorktree("feat-squash");
+    mergeOnGitHub(path, "feat-squash", "squash");
+
+    await runGhouls({ pullRequests: [mergedPR(7, "feat-squash", head)] });
+
+    expect(existsSync(path)).toBe(false);
+    expect(stdout()).toContain(`💀 Removed: ${path} (feat-squash, PR #7)`);
+  });
+
+  it("keeps a squash-merged worktree with a commit made after the PR merged", async () => {
+    const { path, head } = addWorktree("feat-more");
+    mergeOnGitHub(path, "feat-more", "squash");
+    commitFile(path, "after-merge.txt");
+
+    await runGhouls({ pullRequests: [mergedPR(8, "feat-more", head)] });
+
+    expect(existsSync(path)).toBe(true);
+    expect(stdout()).toContain(`  - ${path} (feat-more, PR #8, commits added after the PR merged)`);
+  });
+
+  it("keeps a fresh worktree on the default branch, even though it looks merged", async () => {
+    const { path } = addWorktree("fresh", { commit: false });
+
+    await runGhouls();
+
+    expect(existsSync(path)).toBe(true);
+    expect(stdout()).toContain(`  - ${path} (fresh, no commits of its own)`);
+    expect(stdout()).toContain("No worktrees are safe to remove.");
+  });
+
+  it("keeps a merged worktree with untracked files", async () => {
+    const { path } = addWorktree("dirty");
+    mergeOnGitHub(path, "dirty", "merge");
+    writeFileSync(join(path, "notes.txt"), "unsaved work\n");
+
+    await runGhouls();
+
+    expect(existsSync(join(path, "notes.txt"))).toBe(true);
+    expect(stdout()).toContain(`  - ${path} (dirty, uncommitted changes)`);
+  });
+
+  it("keeps a merged worktree that is locked", async () => {
+    const { path } = addWorktree("locked");
+    mergeOnGitHub(path, "locked", "merge");
+    git(clone, "worktree", "lock", "--reason", "agent at work", path);
+
+    await runGhouls();
+
+    expect(existsSync(path)).toBe(true);
+    expect(stdout()).toContain(`  - ${path} (locked, locked: agent at work)`);
+  });
+
+  it("keeps a merged worktree with a file changed in the last 96 hours", async () => {
+    const { path } = addWorktree("recent");
+    mkdirSync(join(path, "src"));
+    commitFile(path, join("src", "wip.ts"));
+    mergeOnGitHub(path, "recent", "merge");
+    // One hour before the pretend "now"
+    const recent = (Date.now() + (HOURS_LATER - 1) * HOUR) / 1000;
+    utimesSync(join(path, "src", "wip.ts"), recent, recent);
+
+    await runGhouls();
+
+    expect(existsSync(path)).toBe(true);
+    expect(stdout()).toContain(`  - ${path} (recent, changed in the last 96h (${join("src", "wip.ts")}))`);
+  });
+
+  it("ignores recent changes inside node_modules and target", async () => {
+    const { path } = addWorktree("built");
+    // Ignored by git, so the worktree stays clean
+    commitFile(path, ".gitignore", "node_modules/\ntarget/\n");
+    mergeOnGitHub(path, "built", "merge");
+    const recent = (Date.now() + (HOURS_LATER - 1) * HOUR) / 1000;
+    for (const dir of ["node_modules", "target"]) {
+      mkdirSync(join(path, dir));
+      writeFileSync(join(path, dir, "output"), "built\n");
+      utimesSync(join(path, dir, "output"), recent, recent);
+      utimesSync(join(path, dir), recent, recent);
+    }
+
+    await runGhouls();
+
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("keeps an unmerged worktree", async () => {
+    const { path } = addWorktree("unmerged");
+
+    await runGhouls();
+
+    expect(existsSync(path)).toBe(true);
+    expect(stdout()).toContain(`  - ${path} (unmerged, not merged)`);
+  });
+
+  it("keeps a merged worktree a process is using", async () => {
+    const { path } = addWorktree("busy");
+    mergeOnGitHub(path, "busy", "merge");
+
+    await runGhouls({ processes: [{ pid: 4242, command: "zsh", cwd: join(path, "src") }] });
+
+    expect(existsSync(path)).toBe(true);
+    expect(stdout()).toContain(`  - ${path} (busy, in use by zsh (pid 4242))`);
+  });
+
+  it("keeps the worktree ghouls runs in", async () => {
+    const { path } = addWorktree("here");
+    mergeOnGitHub(path, "here", "merge");
+
+    await runGhouls({ cwd: path });
+
+    expect(existsSync(path)).toBe(true);
+    expect(stdout()).toContain(`  - ${path} (here, current directory)`);
+  });
+
+  it("removes a merged worktree with a detached HEAD", async () => {
+    const { path } = addWorktree("to-detach");
+    mergeOnGitHub(path, "to-detach", "merge");
+    git(path, "switch", "-q", "--detach");
+
+    await runGhouls();
+
+    expect(existsSync(path)).toBe(false);
+    expect(stdout()).toContain(`💀 Removed: ${path} (detached)`);
+  });
+
+  it("reports and prunes an entry whose folder is gone", async () => {
+    const { path } = addWorktree("gone");
+    rmSync(path, { recursive: true, force: true });
+
+    await runGhouls();
+
+    expect(listedWorktrees()).toEqual([clone]);
+    expect(stdout()).toContain("Found 1 stale worktree entry whose folder is gone:");
+    expect(stdout()).toContain(`  💀 Pruned: ${path} (gone, folder already gone)`);
+    expect(stdout()).toContain("Pruned: 1 stale worktree entry");
+  });
+
+  it("never lists the main worktree as removable, even when it is merged", async () => {
+    // The main worktree sits on the default branch, which is trivially an ancestor of origin's
+    addWorktree("other", { commit: false });
+
+    await runGhouls();
+
+    expect(stdout()).toContain(`  - ${clone} (main, main worktree)`);
+    expect(existsSync(clone)).toBe(true);
+  });
+
+  it("removes and prunes nothing in a dry run", async () => {
+    const merged = addWorktree("feat-dry");
+    mergeOnGitHub(merged.path, "feat-dry", "merge");
+    const gone = addWorktree("gone-dry");
+    rmSync(gone.path, { recursive: true, force: true });
+
+    await runGhouls({ dryRun: true, force: false });
+
+    expect(existsSync(merged.path)).toBe(true);
+    expect(listedWorktrees()).toEqual([clone, merged.path, gone.path]);
+    expect(promptWithCancel).not.toHaveBeenCalled();
+    expect(stdout()).toContain(`[DRY RUN] Would remove: ${merged.path} (feat-dry)`);
+    expect(stdout()).toContain(`[DRY RUN] Would prune: ${gone.path} (gone-dry, folder already gone)`);
+    expect(stdout()).toContain("Would remove: 1 worktree");
+  });
+
+  it("stops without removing anything when git fetch origin fails", async () => {
+    const { path } = addWorktree("feat-offline");
+    mergeOnGitHub(path, "feat-offline", "merge");
+    git(clone, "fetch", "-q", "origin");
+    git(clone, "remote", "set-url", "origin", join(root, "missing.git"));
+
+    await expect(runGhouls()).rejects.toThrow("git fetch origin failed");
+
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it("removes only the worktrees selected in the prompt", async () => {
+    const first = addWorktree("first");
+    mergeOnGitHub(first.path, "first", "merge");
+    const second = addWorktree("second");
+    mergeOnGitHub(second.path, "second", "merge");
+    vi.mocked(promptWithCancel).mockImplementation(async (questions: any) => {
+      const [{ choices }] = questions;
+      expect(choices.map((choice: any) => choice.name)).toEqual([`${first.path} (first)`, `${second.path} (second)`]);
+      expect(choices.every((choice: any) => choice.checked)).toBe(true);
+      return { selected: [choices[1].value] };
+    });
+
+    await runGhouls({ force: false });
+
+    expect(existsSync(first.path)).toBe(true);
+    expect(existsSync(second.path)).toBe(false);
+  });
+
+  it("removes nothing when the prompt is cancelled", async () => {
+    const { path } = addWorktree("cancelled");
+    mergeOnGitHub(path, "cancelled", "merge");
+    vi.mocked(promptWithCancel).mockRejectedValue(new PromptCancelledError("escape"));
+
+    await expect(runGhouls({ force: false })).rejects.toBeInstanceOf(PromptCancelledError);
+
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it("reports git's refusal when a worktree changed after it was checked", async () => {
+    const { path } = addWorktree("changed");
+    mergeOnGitHub(path, "changed", "merge");
+    vi.mocked(promptWithCancel).mockImplementation(async (questions: any) => {
+      // Someone starts working in it while the prompt is open
+      writeFileSync(join(path, "new-work.txt"), "new\n");
+      return { selected: questions[0].choices.map((choice: any) => choice.value) };
+    });
+
+    await runGhouls({ force: false });
+
+    expect(existsSync(join(path, "new-work.txt"))).toBe(true);
+    expect(stderr()).toContain(`Error removing ${path}:`);
+    expect(stderr()).toContain("contains modified or untracked files");
+    expect(stdout()).toContain("Failed to remove: 1 worktree (see errors above)");
+  });
+
+  it("refuses to remove a worktree whose HEAD moved after it was checked", async () => {
+    const { path } = addWorktree("moved");
+    mergeOnGitHub(path, "moved", "merge");
+    vi.mocked(promptWithCancel).mockImplementation(async (questions: any) => {
+      commitFile(path, "late.txt");
+      return { selected: questions[0].choices.map((choice: any) => choice.value) };
+    });
+
+    await runGhouls({ force: false });
+
+    expect(existsSync(path)).toBe(true);
+    expect(stderr()).toContain("HEAD moved to");
+  });
+
+  it("says so when there are no worktrees besides the main one", async () => {
+    await runGhouls();
+
+    expect(stdout()).toContain("No worktrees found besides the main one.");
+  });
+});
+
+describe("ghouls worktrees with a default branch other than main", () => {
+  beforeEach(() => {
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    setupRepos("trunk");
+  });
+
+  afterEach(() => {
+    logSpy.mockRestore();
+    errorSpy.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("checks against origin's default branch as GitHub reports it", async () => {
+    const merged = addWorktree("feat-trunk");
+    mergeOnGitHub(merged.path, "feat-trunk", "merge");
+    const fresh = addWorktree("fresh-trunk", { commit: false });
+
+    await runGhouls();
+
+    expect(existsSync(merged.path)).toBe(false);
+    expect(stdout()).toContain(`  - ${fresh.path} (fresh-trunk, no commits of its own)`);
+  });
+});

@@ -1,0 +1,336 @@
+import { execaSync } from "execa";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
+import { join, relative } from "node:path";
+
+/**
+ * One entry of `git worktree list --porcelain`.
+ */
+export interface WorktreeEntry {
+  /** The path git reports */
+  path: string;
+  /** The path with symlinks resolved (the same as `path` when the folder is gone) */
+  realPath: string;
+  /** The commit checked out, absent for a bare repository */
+  head?: string;
+  /** The branch checked out, without `refs/heads/`; absent for a detached HEAD */
+  branch?: string;
+  detached: boolean;
+  bare: boolean;
+  locked: boolean;
+  lockedReason?: string;
+  /** The folder is gone, so `git worktree prune` would clear the entry */
+  prunable: boolean;
+  /** The first entry git lists: the main checkout, never removed */
+  isMain: boolean;
+}
+
+/**
+ * A process and the directory it runs in.
+ */
+export interface ProcessInfo {
+  pid: number;
+  command: string;
+  cwd: string;
+}
+
+/** Folder names the idle scan never looks into, at any depth */
+const IDLE_SCAN_SKIPPED_NAMES = new Set([".git", "node_modules", "target"]);
+
+const toRealPath = (path: string) => (existsSync(path) ? realpathSync(path) : path);
+
+/**
+ * Parses `git worktree list --porcelain -z`: NUL-terminated fields, with an empty field between entries.
+ * The first entry is the main worktree.
+ */
+export function parseWorktreeList(stdout: string): Omit<WorktreeEntry, "realPath">[] {
+  const entries: Omit<WorktreeEntry, "realPath">[] = [];
+  let current: Omit<WorktreeEntry, "realPath"> | undefined;
+
+  for (const field of stdout.split("\0")) {
+    if (field === "") {
+      current = undefined;
+      continue;
+    }
+
+    const space = field.indexOf(" ");
+    const key = space === -1 ? field : field.slice(0, space);
+    const value = space === -1 ? undefined : field.slice(space + 1);
+
+    if (key === "worktree") {
+      current = {
+        path: value ?? "",
+        detached: false,
+        bare: false,
+        locked: false,
+        prunable: false,
+        isMain: entries.length === 0,
+      };
+      entries.push(current);
+      continue;
+    }
+
+    if (!current) {
+      throw new Error(`Unexpected git worktree list output: ${JSON.stringify(field)}`);
+    }
+
+    switch (key) {
+      case "HEAD":
+        current.head = value;
+        break;
+      case "branch":
+        current.branch = value?.replace(/^refs\/heads\//, "");
+        break;
+      case "detached":
+        current.detached = true;
+        break;
+      case "bare":
+        current.bare = true;
+        break;
+      case "locked":
+        current.locked = true;
+        current.lockedReason = value;
+        break;
+      case "prunable":
+        current.prunable = true;
+        break;
+        // Fields added by future git versions are ignored
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * Lists the repository's worktrees, main worktree first. Entries that resolve to the same folder are listed once.
+ */
+export function listWorktrees(cwd: string): WorktreeEntry[] {
+  const { stdout, stderr, exitCode } = execaSync("git", ["worktree", "list", "--porcelain", "-z"], {
+    cwd,
+    timeout: 10000,
+    reject: false,
+  });
+
+  if (exitCode !== 0) {
+    throw new Error(`Failed to list worktrees: ${stderr.trim() || `git exited with ${exitCode}`}`);
+  }
+
+  const seen = new Set<string>();
+  const entries: WorktreeEntry[] = [];
+  for (const entry of parseWorktreeList(stdout)) {
+    const realPath = toRealPath(entry.path);
+    if (seen.has(realPath)) {
+      continue;
+    }
+    seen.add(realPath);
+    entries.push({ ...entry, realPath });
+  }
+  return entries;
+}
+
+/**
+ * Runs `git fetch origin`, so the merge checks compare against the current default branch.
+ * Throws if the fetch fails.
+ */
+export function fetchOrigin(cwd: string): void {
+  const { stderr, exitCode, failed } = execaSync("git", ["fetch", "--quiet", "origin"], {
+    cwd,
+    timeout: 120000,
+    reject: false,
+  });
+
+  if (failed || exitCode !== 0) {
+    throw new Error(`git fetch origin failed: ${stderr.trim() || `git exited with ${exitCode}`}`);
+  }
+}
+
+/**
+ * Returns the commit a ref points at, or undefined when the ref does not exist.
+ */
+export function resolveCommit(cwd: string, ref: string): string | undefined {
+  const { stdout, exitCode } = execaSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+    cwd,
+    timeout: 5000,
+    reject: false,
+  });
+  return exitCode === 0 && stdout.trim() ? stdout.trim() : undefined;
+}
+
+/**
+ * Whether `sha` is an ancestor of (or the same commit as) `ref`.
+ */
+export function isAncestor(cwd: string, sha: string, ref: string): boolean {
+  const { stderr, exitCode } = execaSync("git", ["merge-base", "--is-ancestor", sha, ref], {
+    cwd,
+    timeout: 10000,
+    reject: false,
+  });
+
+  if (exitCode === 0) {
+    return true;
+  }
+  if (exitCode === 1) {
+    return false;
+  }
+  throw new Error(stderr.trim() || `git merge-base exited with ${exitCode}`);
+}
+
+/**
+ * The commits on `ref`'s first-parent line: the commits the branch itself moved through, not the ones merged into it.
+ */
+export function getFirstParentCommits(cwd: string, ref: string): Set<string> {
+  const { stdout, stderr, exitCode } = execaSync("git", ["rev-list", "--first-parent", ref], {
+    cwd,
+    timeout: 60000,
+    reject: false,
+  });
+
+  if (exitCode !== 0) {
+    throw new Error(stderr.trim() || `git rev-list exited with ${exitCode}`);
+  }
+  return new Set(stdout.split("\n").map(line => line.trim()).filter(Boolean));
+}
+
+/**
+ * Whether a worktree has modified, staged or untracked files (`git status --porcelain` is not empty).
+ * Ignored files don't count.
+ */
+export function hasLocalChanges(worktreePath: string): boolean {
+  const { stdout, stderr, exitCode } = execaSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
+    cwd: worktreePath,
+    timeout: 30000,
+    reject: false,
+  });
+
+  if (exitCode !== 0) {
+    throw new Error(stderr.trim() || `git status exited with ${exitCode}`);
+  }
+  return stdout.trim() !== "";
+}
+
+/**
+ * Finds a file or folder in `root` modified after `sinceMs`, returning its path relative to `root`, or undefined
+ * when there is none. Stops at the first one found. Folders named `.git`, `node_modules` or `target` are skipped at
+ * any depth, and symlinks are not followed.
+ */
+export function findChangeSince(root: string, sinceMs: number): string | undefined {
+  if (lstatSync(root).mtimeMs > sinceMs) {
+    return ".";
+  }
+
+  const pending = [root];
+  while (pending.length > 0) {
+    const dir = pending.pop()!;
+    for (const dirent of readdirSync(dir, { withFileTypes: true })) {
+      if (IDLE_SCAN_SKIPPED_NAMES.has(dirent.name)) {
+        continue;
+      }
+      const fullPath = join(dir, dirent.name);
+      if (lstatSync(fullPath).mtimeMs > sinceMs) {
+        return relative(root, fullPath);
+      }
+      // A symlink to a folder is not a directory here, so it is never followed
+      if (dirent.isDirectory()) {
+        pending.push(fullPath);
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Parses `lsof -F pcn` output: `p<pid>` and `c<command>` lines start a process, `n<name>` lines name its files.
+ */
+export function parseLsofOutput(stdout: string): ProcessInfo[] {
+  const processes: ProcessInfo[] = [];
+  let pid = 0;
+  let command = "";
+
+  for (const line of stdout.split("\n")) {
+    if (line.startsWith("p")) {
+      pid = Number(line.slice(1));
+      command = "";
+    } else if (line.startsWith("c")) {
+      command = line.slice(1);
+    } else if (line.startsWith("n") && pid) {
+      processes.push({ pid, command, cwd: line.slice(1) });
+    }
+  }
+  return processes;
+}
+
+/**
+ * Lists the working directory of every process lsof can see. Without root, that is only the user's own processes.
+ * Throws if lsof cannot run.
+ */
+export function listProcessWorkingDirectories(): ProcessInfo[] {
+  const result = execaSync("lsof", ["-a", "-d", "cwd", "-F", "pcn"], {
+    timeout: 30000,
+    reject: false,
+  });
+
+  if (result.exitCode === undefined) {
+    throw new Error(`lsof could not run: ${result.shortMessage ?? "unknown error"}`);
+  }
+
+  // lsof exits 1 when it could not inspect some process, but still lists the rest
+  if (result.exitCode !== 0 && !result.stdout.trim()) {
+    throw new Error(`lsof failed: ${result.stderr.trim() || `lsof exited with ${result.exitCode}`}`);
+  }
+
+  return parseLsofOutput(result.stdout);
+}
+
+/**
+ * Returns the commit a worktree has checked out.
+ */
+export function getWorktreeHead(worktreePath: string): string {
+  const { stdout, stderr, exitCode } = execaSync("git", ["rev-parse", "HEAD"], {
+    cwd: worktreePath,
+    timeout: 5000,
+    reject: false,
+  });
+
+  if (exitCode !== 0 || !stdout.trim()) {
+    throw new Error(stderr.trim() || `git rev-parse exited with ${exitCode}`);
+  }
+  return stdout.trim();
+}
+
+/**
+ * Removes a worktree with plain `git worktree remove`, never `--force`, so git still refuses one that is dirty, has
+ * untracked files or is locked. Checks first that the worktree still has `expectedHead` checked out, so a commit made
+ * since the checks ran is not removed with it.
+ */
+export function removeWorktree(cwd: string, worktreePath: string, expectedHead: string): void {
+  const currentHead = getWorktreeHead(worktreePath);
+  if (currentHead !== expectedHead) {
+    throw new Error(
+      `HEAD moved to ${currentHead.slice(0, 7)} since it was checked (was ${expectedHead.slice(0, 7)})`,
+    );
+  }
+
+  const { stderr, exitCode } = execaSync("git", ["worktree", "remove", worktreePath], {
+    cwd,
+    timeout: 120000,
+    reject: false,
+  });
+
+  if (exitCode !== 0) {
+    throw new Error(stderr.trim() || `git worktree remove exited with ${exitCode}`);
+  }
+}
+
+/**
+ * Clears the entries of worktrees whose folder is gone (`git worktree prune`). Locked entries are kept by git.
+ */
+export function pruneWorktrees(cwd: string): void {
+  const { stderr, exitCode } = execaSync("git", ["worktree", "prune"], {
+    cwd,
+    timeout: 30000,
+    reject: false,
+  });
+
+  if (exitCode !== 0) {
+    throw new Error(stderr.trim() || `git worktree prune exited with ${exitCode}`);
+  }
+}

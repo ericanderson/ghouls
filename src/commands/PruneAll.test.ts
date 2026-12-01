@@ -23,6 +23,12 @@ vi.mock("./PruneLocalBranches.js", () => ({
   },
 }));
 
+vi.mock("./PruneWorktrees.js", () => ({
+  pruneWorktreesCommand: {
+    handler: vi.fn(),
+  },
+}));
+
 const mockedCreateOctokitPlus = vi.mocked(createOctokitPlus);
 const mockedGetGitRemote = vi.mocked(getGitRemote);
 const mockedIsGitRepository = vi.mocked(isGitRepository);
@@ -30,6 +36,7 @@ const mockedIsGitRepository = vi.mocked(isGitRepository);
 // Import after mocking
 import { pruneLocalBranchesCommand } from "./PruneLocalBranches.js";
 import { prunePullRequestsCommand } from "./PrunePullRequests.js";
+import { pruneWorktreesCommand } from "./PruneWorktrees.js";
 
 describe("PruneAll", () => {
   let consoleLogSpy: ReturnType<typeof vi.spyOn>;
@@ -75,6 +82,10 @@ describe("PruneAll", () => {
         ...args,
         repo: { owner: "customowner", repo: "customrepo" },
       });
+      expect(pruneWorktreesCommand.handler).toHaveBeenCalledWith({
+        ...args,
+        repo: { owner: "customowner", repo: "customrepo" },
+      });
       expect(pruneLocalBranchesCommand.handler).toHaveBeenCalledWith({
         ...args,
         repo: { owner: "customowner", repo: "customrepo" },
@@ -88,6 +99,10 @@ describe("PruneAll", () => {
 
       expect(mockedGetGitRemote).toHaveBeenCalled();
       expect(prunePullRequestsCommand.handler).toHaveBeenCalledWith({
+        ...args,
+        repo: { owner: "testowner", repo: "testrepo" },
+      });
+      expect(pruneWorktreesCommand.handler).toHaveBeenCalledWith({
         ...args,
         repo: { owner: "testowner", repo: "testrepo" },
       });
@@ -117,19 +132,40 @@ describe("PruneAll", () => {
   });
 
   describe("Command Execution", () => {
-    it("should execute both commands successfully", async () => {
+    it("should execute all three commands successfully", async () => {
       const args = { dryRun: false, force: false };
 
       await pruneAllCommand.handler!(args);
 
       expect(prunePullRequestsCommand.handler).toHaveBeenCalledTimes(1);
+      expect(pruneWorktreesCommand.handler).toHaveBeenCalledTimes(1);
       expect(pruneLocalBranchesCommand.handler).toHaveBeenCalledTimes(1);
+      expect(consoleLogSpy).toHaveBeenCalledWith("Worktree cleanup: ✅ Success");
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining("All cleanup operations completed successfully!"),
       );
     });
 
-    it("should pass through dry-run flag to both commands", async () => {
+    it("removes worktrees after remote cleanup and before local cleanup", async () => {
+      const order: string[] = [];
+      vi.mocked(prunePullRequestsCommand.handler!).mockImplementationOnce(async () => {
+        order.push("remote");
+      });
+      vi.mocked(pruneWorktreesCommand.handler!).mockImplementationOnce(async () => {
+        order.push("worktrees");
+      });
+      vi.mocked(pruneLocalBranchesCommand.handler!).mockImplementationOnce(async () => {
+        order.push("local");
+      });
+
+      await pruneAllCommand.handler!({ dryRun: false, force: false });
+
+      expect(order).toEqual(["remote", "worktrees", "local"]);
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining("Phase 2: Worktree Cleanup"));
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining("Phase 3: Local Branch Cleanup"));
+    });
+
+    it("should pass through dry-run flag to all three commands", async () => {
       const args = { dryRun: true, force: false };
 
       await pruneAllCommand.handler!(args);
@@ -137,17 +173,23 @@ describe("PruneAll", () => {
       expect(prunePullRequestsCommand.handler).toHaveBeenCalledWith(
         expect.objectContaining({ dryRun: true }),
       );
+      expect(pruneWorktreesCommand.handler).toHaveBeenCalledWith(
+        expect.objectContaining({ dryRun: true }),
+      );
       expect(pruneLocalBranchesCommand.handler).toHaveBeenCalledWith(
         expect.objectContaining({ dryRun: true }),
       );
     });
 
-    it("should pass through force flag to both commands", async () => {
+    it("should pass through force flag to all three commands", async () => {
       const args = { dryRun: false, force: true };
 
       await pruneAllCommand.handler!(args);
 
       expect(prunePullRequestsCommand.handler).toHaveBeenCalledWith(
+        expect.objectContaining({ force: true }),
+      );
+      expect(pruneWorktreesCommand.handler).toHaveBeenCalledWith(
         expect.objectContaining({ force: true }),
       );
       expect(pruneLocalBranchesCommand.handler).toHaveBeenCalledWith(
@@ -167,9 +209,29 @@ describe("PruneAll", () => {
         // Expected process.exit
       }
 
+      expect(pruneWorktreesCommand.handler).toHaveBeenCalled();
       expect(pruneLocalBranchesCommand.handler).toHaveBeenCalled();
       expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining("Remote cleanup failed: Remote error"));
       expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining("Cleanup completed with some errors"));
+    });
+
+    it("should continue with local cleanup when worktree cleanup fails", async () => {
+      vi.mocked(pruneWorktreesCommand.handler!).mockRejectedValueOnce(new Error("git fetch origin failed"));
+      const args = { dryRun: false, force: false };
+
+      try {
+        await pruneAllCommand.handler!(args);
+      } catch (e) {
+        // Expected process.exit
+      }
+
+      expect(pruneLocalBranchesCommand.handler).toHaveBeenCalled();
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Worktree cleanup failed: git fetch origin failed"),
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith("Worktree cleanup: ❌ Failed");
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining("Cleanup completed with some errors"));
+      expect(processExitSpy).toHaveBeenCalledWith(0);
     });
 
     it("should handle local cleanup failure", async () => {
@@ -186,8 +248,9 @@ describe("PruneAll", () => {
       expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining("Cleanup completed with some errors"));
     });
 
-    it("should exit with error code 1 when both commands fail", async () => {
+    it("should exit with error code 1 when all three commands fail", async () => {
       vi.mocked(prunePullRequestsCommand.handler!).mockRejectedValueOnce(new Error("Remote error"));
+      vi.mocked(pruneWorktreesCommand.handler!).mockRejectedValueOnce(new Error("Worktree error"));
       vi.mocked(pruneLocalBranchesCommand.handler!).mockRejectedValueOnce(new Error("Local error"));
       const args = { dryRun: false, force: false };
 
@@ -198,7 +261,21 @@ describe("PruneAll", () => {
       }
 
       expect(processExitSpy).toHaveBeenCalledWith(1);
-      expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining("Both cleanup operations failed!"));
+      expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining("All cleanup operations failed!"));
+    });
+
+    it("should exit with code 0 when only remote and local cleanup fail", async () => {
+      vi.mocked(prunePullRequestsCommand.handler!).mockRejectedValueOnce(new Error("Remote error"));
+      vi.mocked(pruneLocalBranchesCommand.handler!).mockRejectedValueOnce(new Error("Local error"));
+      const args = { dryRun: false, force: false };
+
+      try {
+        await pruneAllCommand.handler!(args);
+      } catch (e) {
+        expect(e).toEqual(new Error("process.exit"));
+      }
+
+      expect(processExitSpy).toHaveBeenCalledWith(0);
     });
 
     it("should exit with code 0 on partial success", async () => {
@@ -223,9 +300,20 @@ describe("PruneAll", () => {
 
       await expect(pruneAllCommand.handler!(args)).rejects.toBeInstanceOf(PromptCancelledError);
 
+      expect(pruneWorktreesCommand.handler).not.toHaveBeenCalled();
       expect(pruneLocalBranchesCommand.handler).not.toHaveBeenCalled();
       expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("Phase 2"));
       expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("Success"));
+      expect(consoleErrorSpy).not.toHaveBeenCalledWith(expect.stringContaining("failed"));
+    });
+
+    it("stops without running local cleanup when the worktree selection is cancelled", async () => {
+      vi.mocked(pruneWorktreesCommand.handler!).mockRejectedValueOnce(new PromptCancelledError("escape"));
+
+      await expect(pruneAllCommand.handler!(args)).rejects.toBeInstanceOf(PromptCancelledError);
+
+      expect(pruneLocalBranchesCommand.handler).not.toHaveBeenCalled();
+      expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("Phase 3"));
       expect(consoleErrorSpy).not.toHaveBeenCalledWith(expect.stringContaining("failed"));
     });
 
@@ -262,7 +350,7 @@ describe("PruneAll", () => {
   describe("Command Configuration", () => {
     it("should have correct command definition", () => {
       expect(pruneAllCommand.command).toBe("all [--dry-run] [--force] [repo]");
-      expect(pruneAllCommand.describe).toBe("Delete both remote and local merged branches");
+      expect(pruneAllCommand.describe).toBe("Clean up merged remote branches, worktrees and local branches");
     });
 
     it("should validate repo format correctly", () => {
