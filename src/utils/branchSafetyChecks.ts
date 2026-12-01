@@ -8,6 +8,8 @@ export interface SafetyCheckResult {
   reason?: string;
   /** Set when the branch is safe because the default branch already holds all of it, e.g. "origin/main" */
   mergedInto?: string;
+  /** Set when the branch is safe because a branch on origin still holds all of it, e.g. "origin/feat/x" */
+  keptOn?: string;
 }
 
 /**
@@ -49,7 +51,8 @@ export function isPullRequestMerged(pr: PullRequest): boolean {
  * - it is exactly the head of a merged pull request, with no unpushed commits; or
  * - `history` is given and the default branch on origin already contains its tip, so nothing only the branch holds
  *   can be lost (the test `git branch -d` uses). A branch with no merged pull request must also have commits of its
- *   own: one whose tip is on the default branch's first-parent line, such as one just created from main, is kept.
+ *   own: one whose tip is on the default branch's first-parent line, such as one just created from main, is kept; or
+ * - `remote` is given and a branch on origin holds all of it, with no open pull request (see `checkRemoteCopy`).
  */
 export function isBranchSafeToDelete(
   branch: LocalBranch,
@@ -57,6 +60,7 @@ export function isBranchSafeToDelete(
   matchingPR: PullRequest | undefined,
   config: EffectiveConfig,
   history?: DefaultBranchHistory,
+  remote?: RemoteCopies,
 ): SafetyCheckResult {
   // Never delete the current branch
   if (branch.isCurrent || branch.name === currentBranch) {
@@ -84,20 +88,70 @@ export function isBranchSafeToDelete(
   }
 
   const byPullRequest = checkMergedPullRequest(branch, matchingPR);
-  if (byPullRequest.safe || !history || !history.containedTips.has(branch.sha)) {
+  if (byPullRequest.safe) {
     return byPullRequest;
   }
 
-  // The default branch holds every commit of this branch. With no merged pull request, a tip on its first-parent line
-  // means a branch that was created from it and never got commits of its own: maybe one about to be worked on.
-  if (!matchingPR && history.firstParentLine.has(branch.sha)) {
+  if (history?.containedTips.has(branch.sha)) {
+    // The default branch holds every commit of this branch. With no merged pull request, a tip on its first-parent
+    // line means a branch that was created from it and never got commits of its own: maybe one about to be worked on.
+    if (!matchingPR && history.firstParentLine.has(branch.sha)) {
+      return {
+        safe: false,
+        reason: "no commits of its own",
+      };
+    }
+    return { safe: true, mergedInto: history.ref };
+  }
+
+  return (remote && checkRemoteCopy(branch, remote)) ?? byPullRequest;
+}
+
+/**
+ * The branches on origin, read with `git ls-remote` after a fetch, and the open pull requests, so a local branch that
+ * origin still holds can go.
+ */
+export interface RemoteCopies {
+  /** origin's branches: name to commit */
+  branches: Map<string, string>;
+  /** Branch names with an open pull request: name to PR number */
+  openPullRequests: Map<string, number>;
+  /** Whether `sha` is an ancestor of, or the same as, `remoteSha` */
+  isAncestor(sha: string, remoteSha: string): boolean;
+}
+
+/**
+ * The remote-copy rule: a branch on origin holds every commit of this branch (its same-named branch has this commit or
+ * a descendant of it, or any branch is at exactly this commit). Deleting the local copy then loses nothing. A branch
+ * with an open pull request, under either name, is kept: someone is working on it.
+ * Returns undefined when no branch on origin holds it.
+ */
+function checkRemoteCopy(branch: LocalBranch, remote: RemoteCopies): SafetyCheckResult | undefined {
+  let holder: string | undefined;
+
+  const sameName = remote.branches.get(branch.name);
+  if (sameName === branch.sha || (sameName && remote.isAncestor(branch.sha, sameName))) {
+    holder = branch.name;
+  } else {
+    holder = [...remote.branches]
+      .filter(([, sha]) => sha === branch.sha)
+      .map(([name]) => name)
+      .sort()[0];
+  }
+
+  if (!holder) {
+    return undefined;
+  }
+
+  const openPR = remote.openPullRequests.get(branch.name) ?? remote.openPullRequests.get(holder);
+  if (openPR !== undefined) {
     return {
       safe: false,
-      reason: "no commits of its own",
+      reason: `PR #${openPR} is open`,
     };
   }
 
-  return { safe: true, mergedInto: history.ref };
+  return { safe: true, keptOn: `origin/${holder}` };
 }
 
 /**
@@ -154,10 +208,11 @@ export function filterSafeBranches(
   mergedPRs: Map<string, PullRequest>,
   config: EffectiveConfig,
   history?: DefaultBranchHistory,
+  remote?: RemoteCopies,
 ): Array<{ branch: LocalBranch; safetyCheck: SafetyCheckResult; matchingPR?: PullRequest }> {
   return branches.map(branch => {
     const matchingPR = mergedPRs.get(branch.name);
-    const safetyCheck = isBranchSafeToDelete(branch, currentBranch, matchingPR, config, history);
+    const safetyCheck = isBranchSafeToDelete(branch, currentBranch, matchingPR, config, history, remote);
 
     return {
       branch,

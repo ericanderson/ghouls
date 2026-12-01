@@ -2,7 +2,12 @@ import ProgressBar from "progress";
 import type { CommandModule } from "yargs";
 import { getEffectiveConfig } from "../config/getEffectiveConfig.js";
 import { OctokitPlus, PullRequest } from "../OctokitPlus.js";
-import { filterSafeBranches, isPullRequestMerged } from "../utils/branchSafetyChecks.js";
+import {
+  filterSafeBranches,
+  isPullRequestMerged,
+  type RemoteCopies,
+  type SafetyCheckResult,
+} from "../utils/branchSafetyChecks.js";
 import { loadConfig } from "../utils/configLoader.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
@@ -12,8 +17,10 @@ import {
   forceDeleteBranchAtSha,
   getCurrentBranch,
   getLocalBranches,
+  isAncestorCommit,
   isGitRepository,
   readDefaultBranchHistory,
+  readRemoteBranches,
 } from "../utils/localGitOperations.js";
 import {
   countBranches,
@@ -46,15 +53,19 @@ export function deleteMergedBranch(branchName: string, checkedSha: string): "nor
 }
 
 /**
- * How a deleted branch is labelled: its pull request, or the default branch that holds it.
+ * How a deleted branch is labelled: its pull request, the default branch that holds it, or the branch on origin that
+ * still has it.
  */
-function describeMerge(matchingPR: PullRequest | undefined, mergedInto: string | undefined): string {
+function describeMerge(matchingPR: PullRequest | undefined, safetyCheck: SafetyCheckResult): string {
   const parts = [];
   if (matchingPR) {
     parts.push(`#${matchingPR.number}`);
   }
-  if (mergedInto) {
-    parts.push(`merged into ${mergedInto}`);
+  if (safetyCheck.mergedInto) {
+    parts.push(`merged into ${safetyCheck.mergedInto}`);
+  }
+  if (safetyCheck.keptOn) {
+    parts.push(`kept on ${safetyCheck.keptOn}`);
   }
   return parts.length > 0 ? parts.join(", ") : "no PR";
 }
@@ -196,6 +207,9 @@ class PruneLocalBranches {
       history = read;
     }
 
+    // A branch that a branch on origin still holds is safe too, unless it has an open pull request
+    const remote = await this.readRemoteCopies();
+
     // Filter branches for safety
     const branchAnalysis = filterSafeBranches(
       localBranches,
@@ -203,6 +217,7 @@ class PruneLocalBranches {
       mergedPRs,
       effectiveConfig,
       history,
+      remote,
     );
     const safeBranches = branchAnalysis.filter(analysis => analysis.safetyCheck.safe);
     const unsafeBranches = branchAnalysis.filter(analysis => !analysis.safetyCheck.safe);
@@ -231,11 +246,7 @@ class PruneLocalBranches {
     if (!this.force && !this.dryRun) {
       // Interactive mode
       const choices = safeBranches.map(({ branch, matchingPR, safetyCheck }) => {
-        const prInfo = matchingPR
-          ? `PR #${matchingPR.number}`
-          : safetyCheck.mergedInto
-          ? `merged into ${safetyCheck.mergedInto}`
-          : "no PR";
+        const prInfo = matchingPR ? `PR #${matchingPR.number}` : describeMerge(undefined, safetyCheck);
         const lastCommit = branch.lastCommitDate ? new Date(branch.lastCommitDate).toLocaleDateString() : "unknown";
         return {
           name: `${branch.name} (${prInfo}, last commit: ${lastCommit})`,
@@ -293,7 +304,7 @@ class PruneLocalBranches {
     let errorCount = 0;
 
     for (const { branch, matchingPR, safetyCheck } of branchesToDelete) {
-      const prInfo = describeMerge(matchingPR, safetyCheck.mergedInto);
+      const prInfo = describeMerge(matchingPR, safetyCheck);
 
       if (bar) {
         bar.update(deletedCount + errorCount, {
@@ -308,7 +319,7 @@ class PruneLocalBranches {
           const how = deleteMergedBranch(branch.name, branch.sha);
           // A forced delete of a branch the default branch holds needs no label: git only refused it because HEAD
           // does not contain it
-          const squashed = how === "forced" && !safetyCheck.mergedInto;
+          const squashed = how === "forced" && !safetyCheck.mergedInto && !safetyCheck.keptOn;
           report(`💀 Deleted: ${branch.name} (${prInfo}${squashed ? ", squash/rebase-merged" : ""})`);
         }
         deletedCount++;
@@ -340,6 +351,35 @@ class PruneLocalBranches {
     summaryItems.push(`Skipped (unsafe): ${unsafeBranches.length}`);
 
     outputSummary(summaryItems);
+  }
+
+  /**
+   * origin's branches and the open pull requests, for the remote-copy rule. Without them that rule is skipped, with a
+   * warning when origin could not be read.
+   */
+  private async readRemoteCopies(): Promise<RemoteCopies | undefined> {
+    const branches = readRemoteBranches();
+    if (!branches) {
+      return undefined;
+    }
+    if ("error" in branches) {
+      outputWarning(`${branches.error}. Branches are not compared with origin's.`);
+      return undefined;
+    }
+
+    const openPullRequests = new Map<string, number>();
+    for await (
+      const pr of this.octokitPlus.getPullRequests({
+        repo: this.repo,
+        owner: this.owner,
+        per_page: 100,
+        state: "open",
+      })
+    ) {
+      openPullRequests.set(pr.head.ref, pr.number);
+    }
+
+    return { branches, openPullRequests, isAncestor: isAncestorCommit };
   }
 
   private async getMergedPRsMap(): Promise<Map<string, PullRequest>> {

@@ -194,6 +194,118 @@ describe("branchSafetyChecks", () => {
       });
     });
 
+    describe("branches a branch on origin still holds", () => {
+      const remote = (
+        branches: Record<string, string>,
+        { open = {} as Record<string, number>, ancestors = [] as Array<[string, string]> } = {},
+      ) => ({
+        branches: new Map(Object.entries(branches)),
+        openPullRequests: new Map(Object.entries(open)),
+        isAncestor: vi.fn((sha: string, other: string) => ancestors.some(([a, b]) => a === sha && b === other)),
+      });
+
+      it("allows a branch whose same-named branch on origin is at the same commit", () => {
+        const result = isBranchSafeToDelete(
+          createLocalBranch("abandoned", "abc123"),
+          "main",
+          undefined,
+          defaults,
+          undefined,
+          remote({ abandoned: "abc123" }),
+        );
+        expect(result).toEqual({ safe: true, keptOn: "origin/abandoned" });
+      });
+
+      it("allows a branch behind its same-named branch on origin", () => {
+        const r = remote({ abandoned: "def456" }, { ancestors: [["abc123", "def456"]] });
+        const result = isBranchSafeToDelete(
+          createLocalBranch("abandoned", "abc123"),
+          "main",
+          undefined,
+          defaults,
+          undefined,
+          r,
+        );
+        expect(result).toEqual({ safe: true, keptOn: "origin/abandoned" });
+        expect(r.isAncestor).toHaveBeenCalledWith("abc123", "def456");
+      });
+
+      it("allows a branch at exactly the commit of a differently named branch on origin", () => {
+        const result = isBranchSafeToDelete(
+          createLocalBranch("bsky", "abc123"),
+          "main",
+          undefined,
+          defaults,
+          undefined,
+          remote({ "feat/synology-snapshot": "abc123", other: "zzz" }),
+        );
+        expect(result).toEqual({ safe: true, keptOn: "origin/feat/synology-snapshot" });
+      });
+
+      it("keeps a branch ahead of its branch on origin, which holds only part of it", () => {
+        const result = isBranchSafeToDelete(
+          createLocalBranch("ahead", "abc123"),
+          "main",
+          undefined,
+          defaults,
+          undefined,
+          remote({ ahead: "older" }),
+        );
+        expect(result).toEqual({ safe: false, reason: "no merged PR" });
+      });
+
+      it.each([
+        ["the local name", "abandoned"],
+        ["the name on origin", "feat/x"],
+      ])("keeps a branch with an open PR under %s", (_, prBranch) => {
+        const result = isBranchSafeToDelete(
+          createLocalBranch("abandoned", "abc123"),
+          "main",
+          undefined,
+          defaults,
+          undefined,
+          remote({ "feat/x": "abc123" }, { open: { [prBranch]: 12 } }),
+        );
+        expect(result).toEqual({ safe: false, reason: "PR #12 is open" });
+      });
+
+      it("never overrides the current, protected or worktree checks", () => {
+        const r = remote({ x: "abc123", develop: "abc123" });
+        expect(isBranchSafeToDelete(createLocalBranch("x", "abc123", true), "x", undefined, defaults, undefined, r))
+          .toEqual({ safe: false, reason: "current branch" });
+        expect(
+          isBranchSafeToDelete(createLocalBranch("develop", "abc123"), "main", undefined, defaults, undefined, r),
+        ).toEqual({ safe: false, reason: "protected branch" });
+        expect(
+          isBranchSafeToDelete(
+            { ...createLocalBranch("x", "abc123"), worktreePath: "/wt" },
+            "main",
+            undefined,
+            defaults,
+            undefined,
+            r,
+          ),
+        ).toEqual({ safe: false, reason: "checked out in worktree /wt" });
+      });
+
+      it("leaves a fresh branch from main to the default-branch rule, which keeps it", () => {
+        const history = {
+          ref: "origin/main",
+          containedTips: new Set(["abc123"]),
+          firstParentLine: new Set(["abc123"]),
+        };
+        const result = isBranchSafeToDelete(
+          createLocalBranch("fresh", "abc123"),
+          "main",
+          undefined,
+          defaults,
+          history,
+          remote({ fresh: "abc123" }),
+        );
+        expect(result).toEqual({ safe: false, reason: "no commits of its own" });
+      });
+    });
+
     describe("worktree checks", () => {
       it("should not allow deleting a merged branch checked out in another worktree", () => {
         const branch = { ...createLocalBranch("feature-branch", "abc123"), worktreePath: "/repo/.worktrees/feature" };
