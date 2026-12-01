@@ -1,0 +1,43 @@
+# Eric reviews what gets published and what decides deletion, and only those.
+#
+# ghouls deletes people's branches and worktrees, and every merge to main
+# publishes a release to npm. Under claude-flow's needs-tl-ea ruleset, a PR that
+# touches a path below needs Eric's approving review as well as the tech lead's;
+# a PR that touches none of them (output text, README, tests, gh auth, remote
+# parsing) merges on the tech lead's approval.
+#
+# GitHub reads this file from the PR's base branch, so a PR cannot remove its
+# own protection. A PR that moves deletion or release behaviour to a path not
+# listed here adds that path here. There is no "*" line on purpose.
+
+# CODEOWNERS itself, CI, the PR title check, and the release workflow (npm publish)
+/.github/ @ericanderson
+
+# What gets published: package contents, dependencies, install scripts, the bin
+/package.json @ericanderson
+/pnpm-lock.yaml @ericanderson
+/pnpm-workspace.yaml @ericanderson
+/bin/ @ericanderson
+
+# What the tests check (CI runs this config)
+/vitest.config.ts @ericanderson
+
+# What a session is told. Not anchored, so a CLAUDE.md in any folder is Eric's too.
+CLAUDE.md @ericanderson
+
+# What decides deletion: the safety checks and the git operations that delete
+/src/utils/branchSafetyChecks.ts @ericanderson
+/src/utils/worktreeSafetyChecks.ts @ericanderson
+/src/utils/localGitOperations.ts @ericanderson
+/src/utils/worktreeOperations.ts @ericanderson
+
+# The commands that pick what to delete and delete it (the -D fallback, the HEAD
+# re-check before a worktree is removed, the merged and protected filters for remote)
+/src/commands/PruneLocalBranches.ts @ericanderson
+/src/commands/PruneWorktrees.ts @ericanderson
+/src/commands/PrunePullRequests.ts @ericanderson
+/src/commands/PruneAll.ts @ericanderson
+
+# Which branches are protected: defaults, the always-protected set, and failing closed on bad config
+/src/config/ @ericanderson
+/src/utils/configLoader.ts @ericanderson
