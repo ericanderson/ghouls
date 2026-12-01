@@ -89,7 +89,7 @@ A local branch is deleted only if all of these hold. Otherwise it is skipped, an
 - **Its pull request was merged.** Closed-but-unmerged pull requests don't count.
 - **It still points at the pull request's head.** If you committed to the branch after the pull request was merged, it is kept (`SHA mismatch with PR head`).
 - **It has no unpushed commits.**
-- **It is not the current branch.**
+- **It is not the current branch, and no other worktree has it checked out.** Git won't delete a branch that a worktree is using, so Ghouls skips it and names the worktree.
 - **It is not protected.** By default `main`, `master`, `develop`, `dev`, `staging`, `production`, `prod`, release branches and hotfix branches are protected, and you can change the list (see [Configuration](#configuration)).
 
 Ghouls deletes with `git branch -d` first. Git refuses squash- and rebase-merged branches whose remote branch is gone, because their commits never land on the base branch. For those, Ghouls force-deletes (`git branch -D`), but only if the branch still points at the merged pull request's head, and never a branch checked out in a worktree. The output marks these as `squash/rebase-merged`.

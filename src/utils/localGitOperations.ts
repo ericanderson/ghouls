@@ -5,6 +5,8 @@ export interface LocalBranch {
   sha: string;
   isCurrent: boolean;
   lastCommitDate?: string;
+  /** The worktree that has this branch checked out, if any (the current one included) */
+  worktreePath?: string;
 }
 
 export interface BranchStatus {
@@ -17,11 +19,12 @@ export interface BranchStatus {
  */
 export function getLocalBranches(): LocalBranch[] {
   try {
-    // Get all local branches with their SHAs, current branch indicator, and commit date
+    // Get all local branches with their SHAs, current branch indicator, commit date, and the worktree that has
+    // each one checked out. The worktree path goes last because it may itself contain "|".
     const { stdout } = execaSync("git", [
       "branch",
       "-v",
-      "--format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)",
+      "--format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)|%(worktreepath)",
     ], {
       timeout: 10000,
       reject: false,
@@ -36,15 +39,17 @@ export function getLocalBranches(): LocalBranch[] {
       .filter(line => line.trim())
       .map(line => {
         const parts = line.split("|");
-        if (parts.length !== 4) {
+        if (parts.length < 5) {
           throw new Error(`Unexpected git branch output format: ${line}`);
         }
 
+        const worktreePath = parts.slice(4).join("|");
         return {
           name: parts[0].trim(),
           sha: parts[1].trim(),
           isCurrent: parts[2].trim() === "*",
           lastCommitDate: parts[3].trim(),
+          ...(worktreePath ? { worktreePath } : {}),
         };
       });
   } catch (error) {

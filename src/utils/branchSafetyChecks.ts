@@ -66,6 +66,14 @@ export function isBranchSafeToDelete(
     };
   }
 
+  // git refuses to delete a branch that another worktree has checked out, so say so instead of failing later
+  if (branch.worktreePath) {
+    return {
+      safe: false,
+      reason: `checked out in worktree ${branch.worktreePath}`,
+    };
+  }
+
   // Only branches that belong to a merged PR are candidates
   if (!matchingPR) {
     return {
