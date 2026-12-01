@@ -6,11 +6,22 @@ import { getProtectedBranchReason, isPullRequestMerged } from "../utils/branchSa
 import { loadConfig } from "../utils/configLoader.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
+import {
+  countBranches,
+  isVerbose,
+  output,
+  outputError,
+  outputSummary,
+  setOutputOptions,
+  verboseOutput,
+} from "../utils/outputFormatter.js";
 import { ownerAndRepoMatch } from "../utils/ownerAndRepoMatch.js";
 import { promptWithCancel } from "../utils/promptWithCancel.js";
 
 export const prunePullRequestsCommand: CommandModule = {
   handler: async (args: any) => {
+    setOutputOptions({ verbose: Boolean(args.verbose) });
+
     let owner: string;
     let repo: string;
 
@@ -52,6 +63,12 @@ export const prunePullRequestsCommand: CommandModule = {
       .option("force", {
         type: "boolean",
         description: "Skip interactive mode and delete all merged branches automatically",
+      })
+      .option("verbose", {
+        alias: "v",
+        type: "boolean",
+        description: "Show detailed output including progress information",
+        default: false,
       })
       .positional("repo", {
         type: "string",
@@ -102,7 +119,7 @@ class PrunePullRequest {
   ) {}
 
   public async perform() {
-    console.log("\nScanning for remote branches that can be safely deleted...");
+    verboseOutput("Scanning for remote branches that can be safely deleted...");
 
     // Load configuration first: an invalid config file stops the run before anything else happens.
     // The default branch is always protected, whatever the configuration says.
@@ -114,11 +131,11 @@ class PrunePullRequest {
     const branchesToDelete = await this.collectDeletableBranches(effectiveConfig);
 
     if (branchesToDelete.length === 0) {
-      console.log("\nNo branches found that can be safely deleted.");
+      output("No remote branches found that can be safely deleted.");
       return;
     }
 
-    console.log(`Found ${branchesToDelete.length} branches that can be deleted.`);
+    output(`Found ${countBranches(branchesToDelete.length, "remote")} that can be safely deleted.`);
 
     // Get branches to delete based on mode
     let selectedBranches = branchesToDelete;
@@ -146,7 +163,7 @@ class PrunePullRequest {
       ]);
 
       if (selected.length === 0) {
-        console.log("\nNo branches selected for deletion.");
+        output("No branches selected for deletion.");
         return;
       }
 
@@ -154,18 +171,13 @@ class PrunePullRequest {
     }
 
     // Delete selected branches
-    console.log(
-      `\n${this.dryRun ? "Would delete" : "Deleting"} ${selectedBranches.length} branch${
-        selectedBranches.length === 1 ? "" : "es"
-      }:`,
-    );
+    output(`\n${this.dryRun ? "Would delete" : "Deleting"} ${countBranches(selectedBranches.length, "remote")}:`);
 
-    // Use progress bar only if we have a TTY, otherwise use simple logging.
-    // progress's interrupt() calls stream.clearLine(), which doesn't exist on a non-TTY stream.
-    const isTTY = process.stderr.isTTY;
+    // The progress bar is verbose-only detail, and needs a TTY: progress's interrupt() calls
+    // stream.clearLine(), which doesn't exist on a non-TTY stream.
     let bar: ProgressBar | null = null;
 
-    if (isTTY) {
+    if (isVerbose() && process.stderr.isTTY) {
       bar = new ProgressBar(":bar :branch (:current/:total)", {
         total: selectedBranches.length,
         width: 30,
@@ -173,11 +185,14 @@ class PrunePullRequest {
       });
     }
 
-    const report = (message: string) => {
+    // Without a bar, results go to stdout and errors to stderr; the bar writes everything to stderr
+    const report = (message: string, isError = false) => {
       if (bar) {
         bar.interrupt(message);
+      } else if (isError) {
+        outputError(`  ${message}`);
       } else {
-        console.log(message);
+        output(`  ${message}`);
       }
     };
 
@@ -198,7 +213,7 @@ class PrunePullRequest {
         }
         deletedCount++;
       } catch (error) {
-        report(`Error deleting ${ref}: ${error instanceof Error ? error.message : String(error)}`);
+        report(`Error deleting ${ref}: ${error instanceof Error ? error.message : String(error)}`, true);
         errorCount++;
       }
     }
@@ -209,20 +224,23 @@ class PrunePullRequest {
     }
 
     // Summary
-    console.log(`\nSummary:`);
+    const summaryItems: string[] = [];
     if (this.dryRun) {
-      console.log(`  Would delete: ${deletedCount} branch${deletedCount === 1 ? "" : "es"}`);
+      summaryItems.push(`Would delete: ${countBranches(deletedCount, "remote")}`);
     } else {
-      console.log(`  Successfully deleted: ${deletedCount} branch${deletedCount === 1 ? "" : "es"}`);
+      summaryItems.push(`Successfully deleted: ${countBranches(deletedCount, "remote")}`);
     }
 
     if (errorCount > 0) {
-      console.log(`  Errors: ${errorCount}`);
+      summaryItems.push(`Failed to delete: ${countBranches(errorCount, "remote")} (see errors above)`);
     }
+
+    outputSummary(summaryItems);
   }
 
   private async collectDeletableBranches(effectiveConfig: EffectiveConfig): Promise<BranchToDelete[]> {
     const branchesToDelete: BranchToDelete[] = [];
+    let mergedCount = 0;
 
     const pullRequests = this.octokitPlus.getPullRequests({
       repo: this.repo,
@@ -238,6 +256,7 @@ class PrunePullRequest {
       if (!isPullRequestMerged(pr) || !ownerAndRepoMatch(pr.head, pr.base)) {
         continue;
       }
+      mergedCount++;
 
       // Never delete protected branches (default branch, main, master and configured patterns),
       // even if they were the head of a merged PR
@@ -260,6 +279,8 @@ class PrunePullRequest {
         pr,
       });
     }
+
+    verboseOutput(`Checked ${mergedCount} merged pull requests from this repository`);
 
     return branchesToDelete;
   }

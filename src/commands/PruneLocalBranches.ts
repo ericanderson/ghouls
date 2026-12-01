@@ -7,10 +7,21 @@ import { loadConfig } from "../utils/configLoader.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import { deleteLocalBranch, getCurrentBranch, getLocalBranches, isGitRepository } from "../utils/localGitOperations.js";
+import {
+  countBranches,
+  isVerbose,
+  output,
+  outputError,
+  outputSummary,
+  setOutputOptions,
+  verboseOutput,
+} from "../utils/outputFormatter.js";
 import { promptWithCancel } from "../utils/promptWithCancel.js";
 
 export const pruneLocalBranchesCommand: CommandModule = {
   handler: async (args: any) => {
+    setOutputOptions({ verbose: Boolean(args.verbose) });
+
     let owner: string;
     let repo: string;
 
@@ -58,6 +69,12 @@ export const pruneLocalBranchesCommand: CommandModule = {
         type: "boolean",
         description: "Skip interactive mode and delete all safe branches automatically",
       })
+      .option("verbose", {
+        alias: "v",
+        type: "boolean",
+        description: "Show detailed output including progress information",
+        default: false,
+      })
       .positional("repo", {
         type: "string",
         coerce: (s: string | undefined) => {
@@ -102,7 +119,7 @@ class PruneLocalBranches {
   ) {}
 
   public async perform() {
-    console.log(`\nScanning for local branches that can be safely deleted...`);
+    verboseOutput("Scanning for local branches that can be safely deleted...");
 
     // Load configuration first: an invalid config file stops the run before anything else happens
     const config = loadConfig();
@@ -111,17 +128,17 @@ class PruneLocalBranches {
     const localBranches = getLocalBranches();
     const currentBranch = getCurrentBranch();
 
-    console.log(`Found ${localBranches.length} local branches`);
+    verboseOutput(`Found ${countBranches(localBranches.length, "local")}`);
 
     if (localBranches.length === 0) {
-      console.log("No local branches found.");
+      output("No local branches found.");
       return;
     }
 
     // Get merged PRs from GitHub
-    console.log("Fetching merged pull requests from GitHub...");
+    verboseOutput("Fetching merged pull requests from GitHub...");
     const mergedPRs = await this.getMergedPRsMap();
-    console.log(`Found ${mergedPRs.size} merged pull requests`);
+    verboseOutput(`Found ${mergedPRs.size} merged pull requests`);
 
     // The default branch is always protected, whatever the configuration says
     const defaultBranch = await this.octokitPlus.getDefaultBranch(this.owner, this.repo);
@@ -137,20 +154,21 @@ class PruneLocalBranches {
     const safeBranches = branchAnalysis.filter(analysis => analysis.safetyCheck.safe);
     const unsafeBranches = branchAnalysis.filter(analysis => !analysis.safetyCheck.safe);
 
-    console.log(`\nBranch Analysis:`);
-    console.log(`  Safe to delete: ${safeBranches.length}`);
-    console.log(`  Unsafe to delete: ${unsafeBranches.length}`);
+    if (safeBranches.length === 0) {
+      output("No local branches are safe to delete.");
+    } else {
+      output(`Found ${countBranches(safeBranches.length, "local")} that can be safely deleted.`);
+    }
 
-    // Show unsafe branches and reasons
+    // Always say why a branch is kept: a skip is a refusal, so it is never hidden behind --verbose
     if (unsafeBranches.length > 0) {
-      console.log(`\nSkipping unsafe branches:`);
+      output(`Skipping ${countBranches(unsafeBranches.length, "unsafe")}:`);
       for (const { branch, safetyCheck } of unsafeBranches) {
-        console.log(`  - ${branch.name} (${safetyCheck.reason})`);
+        output(`  - ${branch.name} (${safetyCheck.reason})`);
       }
     }
 
     if (safeBranches.length === 0) {
-      console.log("\nNo branches are safe to delete.");
       return;
     }
 
@@ -181,7 +199,7 @@ class PruneLocalBranches {
       ]);
 
       if (selectedBranches.length === 0) {
-        console.log("\nNo branches selected for deletion.");
+        output("No branches selected for deletion.");
         return;
       }
 
@@ -189,23 +207,30 @@ class PruneLocalBranches {
     }
 
     // Show what will be deleted
-    console.log(
-      `\n${this.dryRun ? "Would delete" : "Deleting"} ${branchesToDelete.length} branch${
-        branchesToDelete.length === 1 ? "" : "es"
-      }:`,
-    );
+    output(`\n${this.dryRun ? "Would delete" : "Deleting"} ${countBranches(branchesToDelete.length, "local")}:`);
 
-    // Use progress bar only if we have a TTY, otherwise use simple logging
-    const isTTY = process.stderr.isTTY;
+    // The progress bar is verbose-only detail, and needs a TTY: progress's interrupt() calls
+    // stream.clearLine(), which doesn't exist on a non-TTY stream.
     let bar: ProgressBar | null = null;
 
-    if (isTTY) {
+    if (isVerbose() && process.stderr.isTTY) {
       bar = new ProgressBar(":bar :branch (:current/:total)", {
         total: branchesToDelete.length,
         width: 30,
         stream: process.stderr,
       });
     }
+
+    // Without a bar, results go to stdout and errors to stderr; the bar writes everything to stderr
+    const report = (message: string, isError = false) => {
+      if (bar) {
+        bar.interrupt(message);
+      } else if (isError) {
+        outputError(`  ${message}`);
+      } else {
+        output(`  ${message}`);
+      }
+    };
 
     let deletedCount = 0;
     let errorCount = 0;
@@ -221,29 +246,14 @@ class PruneLocalBranches {
 
       try {
         if (this.dryRun) {
-          const message = `[DRY RUN] Would delete: ${branch.name} (${prInfo})`;
-          if (bar) {
-            bar.interrupt(message);
-          } else {
-            console.log(message);
-          }
+          report(`[DRY RUN] Would delete: ${branch.name} (${prInfo})`);
         } else {
           deleteLocalBranch(branch.name);
-          const message = `Deleted: ${branch.name} (${prInfo})`;
-          if (bar) {
-            bar.interrupt(message);
-          } else {
-            console.log(message);
-          }
+          report(`Deleted: ${branch.name} (${prInfo})`);
         }
         deletedCount++;
       } catch (error) {
-        const message = `Error deleting ${branch.name}: ${error instanceof Error ? error.message : String(error)}`;
-        if (bar) {
-          bar.interrupt(message);
-        } else {
-          console.log(message);
-        }
+        report(`Error deleting ${branch.name}: ${error instanceof Error ? error.message : String(error)}`, true);
         errorCount++;
       }
     }
@@ -254,18 +264,20 @@ class PruneLocalBranches {
     }
 
     // Summary
-    console.log(`\nSummary:`);
+    const summaryItems: string[] = [];
     if (this.dryRun) {
-      console.log(`  Would delete: ${deletedCount} branch${deletedCount === 1 ? "" : "es"}`);
+      summaryItems.push(`Would delete: ${countBranches(deletedCount, "local")}`);
     } else {
-      console.log(`  Successfully deleted: ${deletedCount} branch${deletedCount === 1 ? "" : "es"}`);
+      summaryItems.push(`Successfully deleted: ${countBranches(deletedCount, "local")}`);
     }
 
     if (errorCount > 0) {
-      console.log(`  Errors: ${errorCount}`);
+      summaryItems.push(`Failed to delete: ${countBranches(errorCount, "local")} (see errors above)`);
     }
 
-    console.log(`  Skipped (unsafe): ${unsafeBranches.length}`);
+    summaryItems.push(`Skipped (unsafe): ${unsafeBranches.length}`);
+
+    outputSummary(summaryItems);
   }
 
   private async getMergedPRsMap(): Promise<Map<string, PullRequest>> {
