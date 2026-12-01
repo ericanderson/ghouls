@@ -7,11 +7,13 @@ import { loadConfig } from "../utils/configLoader.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import {
+  type DefaultBranchHistory,
   deleteLocalBranch,
   forceDeleteBranchAtSha,
   getCurrentBranch,
   getLocalBranches,
   isGitRepository,
+  readDefaultBranchHistory,
 } from "../utils/localGitOperations.js";
 import {
   countBranches,
@@ -19,30 +21,42 @@ import {
   output,
   outputError,
   outputSummary,
+  outputWarning,
   setOutputOptions,
   verboseOutput,
 } from "../utils/outputFormatter.js";
 import { promptWithCancel } from "../utils/promptWithCancel.js";
 
 /**
- * Deletes a branch that passed the safety checks.
+ * Deletes a branch that passed the safety checks at `checkedSha`.
  *
- * Tries `git branch -d` first, so git's own merge check still applies wherever it can. git refuses
- * squash- and rebase-merged branches once their remote branch is gone, because their commits never
- * land on the base branch; for those, fall back to a force delete that only succeeds while the branch
- * still points at the merged pull request's head.
+ * Tries `git branch -d` first, so git's own merge check still applies wherever it can. git refuses a branch that is
+ * not merged into HEAD or its upstream: squash- and rebase-merged branches once their remote branch is gone, and
+ * branches merged into origin's default branch while HEAD is elsewhere or behind. For those, fall back to a force
+ * delete that only succeeds while the branch still points at the commit that was checked.
  */
-export function deleteMergedBranch(branchName: string, matchingPR: PullRequest | undefined): "normal" | "forced" {
+export function deleteMergedBranch(branchName: string, checkedSha: string): "normal" | "forced" {
   try {
     deleteLocalBranch(branchName);
     return "normal";
-  } catch (error) {
-    if (!matchingPR) {
-      throw error;
-    }
-    forceDeleteBranchAtSha(branchName, matchingPR.head.sha);
+  } catch {
+    forceDeleteBranchAtSha(branchName, checkedSha);
     return "forced";
   }
+}
+
+/**
+ * How a deleted branch is labelled: its pull request, or the default branch that holds it.
+ */
+function describeMerge(matchingPR: PullRequest | undefined, mergedInto: string | undefined): string {
+  const parts = [];
+  if (matchingPR) {
+    parts.push(`#${matchingPR.number}`);
+  }
+  if (mergedInto) {
+    parts.push(`merged into ${mergedInto}`);
+  }
+  return parts.length > 0 ? parts.join(", ") : "no PR";
 }
 
 export const pruneLocalBranchesCommand: CommandModule = {
@@ -171,12 +185,24 @@ class PruneLocalBranches {
     const defaultBranch = await this.octokitPlus.getDefaultBranch(this.owner, this.repo);
     const effectiveConfig = getEffectiveConfig(config, defaultBranch);
 
+    // Branches whose every commit is already on the default branch are safe too, PR or not. Without a fresh
+    // origin/<default branch> to compare against, only the pull-request rule applies.
+    verboseOutput(`Fetching origin to compare branches with origin/${defaultBranch}...`);
+    const read = readDefaultBranchHistory(defaultBranch);
+    let history: DefaultBranchHistory | undefined;
+    if (read && "error" in read) {
+      outputWarning(`${read.error}. Only branches of merged pull requests are checked.`);
+    } else {
+      history = read;
+    }
+
     // Filter branches for safety
     const branchAnalysis = filterSafeBranches(
       localBranches,
       currentBranch,
       mergedPRs,
       effectiveConfig,
+      history,
     );
     const safeBranches = branchAnalysis.filter(analysis => analysis.safetyCheck.safe);
     const unsafeBranches = branchAnalysis.filter(analysis => !analysis.safetyCheck.safe);
@@ -204,8 +230,12 @@ class PruneLocalBranches {
 
     if (!this.force && !this.dryRun) {
       // Interactive mode
-      const choices = safeBranches.map(({ branch, matchingPR }) => {
-        const prInfo = matchingPR ? `PR #${matchingPR.number}` : "no PR";
+      const choices = safeBranches.map(({ branch, matchingPR, safetyCheck }) => {
+        const prInfo = matchingPR
+          ? `PR #${matchingPR.number}`
+          : safetyCheck.mergedInto
+          ? `merged into ${safetyCheck.mergedInto}`
+          : "no PR";
         const lastCommit = branch.lastCommitDate ? new Date(branch.lastCommitDate).toLocaleDateString() : "unknown";
         return {
           name: `${branch.name} (${prInfo}, last commit: ${lastCommit})`,
@@ -262,8 +292,8 @@ class PruneLocalBranches {
     let deletedCount = 0;
     let errorCount = 0;
 
-    for (const { branch, matchingPR } of branchesToDelete) {
-      const prInfo = matchingPR ? `#${matchingPR.number}` : "no PR";
+    for (const { branch, matchingPR, safetyCheck } of branchesToDelete) {
+      const prInfo = describeMerge(matchingPR, safetyCheck.mergedInto);
 
       if (bar) {
         bar.update(deletedCount + errorCount, {
@@ -275,8 +305,11 @@ class PruneLocalBranches {
         if (this.dryRun) {
           report(`[DRY RUN] Would delete: ${branch.name} (${prInfo})`);
         } else {
-          const how = deleteMergedBranch(branch.name, matchingPR);
-          report(`💀 Deleted: ${branch.name} (${prInfo}${how === "forced" ? ", squash/rebase-merged" : ""})`);
+          const how = deleteMergedBranch(branch.name, branch.sha);
+          // A forced delete of a branch the default branch holds needs no label: git only refused it because HEAD
+          // does not contain it
+          const squashed = how === "forced" && !safetyCheck.mergedInto;
+          report(`💀 Deleted: ${branch.name} (${prInfo}${squashed ? ", squash/rebase-merged" : ""})`);
         }
         deletedCount++;
       } catch (error) {

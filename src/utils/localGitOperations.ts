@@ -155,13 +155,59 @@ export function forceDeleteBranchAtSha(branchName: string, expectedSha: string):
 
   if (currentSha !== expectedSha) {
     throw new Error(
-      `Failed to delete branch ${branchName}: it now points at ${currentSha.slice(0, 7)}, not the merged PR head ${
+      `Failed to delete branch ${branchName}: it now points at ${currentSha.slice(0, 7)}, not the checked commit ${
         expectedSha.slice(0, 7)
       }`,
     );
   }
 
   deleteLocalBranch(branchName, true);
+}
+
+/**
+ * What the default branch on origin already holds, read after a fetch, with a fixed number of git calls however many
+ * branches there are.
+ */
+export interface DefaultBranchHistory {
+  /** The default branch on origin, e.g. "origin/main" */
+  ref: string;
+  /** Commits of local branch tips that are ancestors of (or equal to) the default branch on origin */
+  containedTips: Set<string>;
+  /** The commits on the default branch's first-parent line: the ones it moved through itself */
+  firstParentLine: Set<string>;
+}
+
+/**
+ * Fetches origin, then reads which local branch tips the default branch on origin contains. Returns the reason
+ * instead when it can't (no `origin`, offline, no such branch), so the caller can fall back to pull requests alone.
+ */
+export function readDefaultBranchHistory(defaultBranch: string): DefaultBranchHistory | { error: string } {
+  const run = (args: string[], timeout: number) => execaSync("git", args, { timeout, reject: false });
+  const firstLine = (text: string) => text.trim().split("\n")[0];
+
+  // Check against the default branch as it is now, not as of the last fetch. Only remote-tracking refs change.
+  const fetch = run(["fetch", "--quiet", "origin"], 120000);
+  if (fetch.failed || fetch.exitCode !== 0) {
+    return { error: `git fetch origin failed: ${firstLine(fetch.stderr) || `git exited with ${fetch.exitCode}`}` };
+  }
+
+  const ref = `refs/remotes/origin/${defaultBranch}`;
+  const tips = run(["for-each-ref", `--merged=${ref}`, "--format=%(objectname)", "refs/heads"], 30000);
+  if (tips.exitCode !== 0) {
+    return { error: `could not read branches merged into origin/${defaultBranch}: ${firstLine(tips.stderr)}` };
+  }
+
+  const firstParent = run(["rev-list", "--first-parent", ref], 60000);
+  if (firstParent.exitCode !== 0) {
+    return { error: `could not read the history of origin/${defaultBranch}: ${firstLine(firstParent.stderr)}` };
+  }
+
+  const lines = (text: string) => new Set(text.split("\n").map(line => line.trim()).filter(Boolean));
+  return {
+    ref: `origin/${defaultBranch}`,
+    containedTips: lines(tips.stdout),
+    firstParentLine: lines(firstParent.stdout),
+  };
 }
 
 /**
