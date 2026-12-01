@@ -2,14 +2,7 @@ import type { CommandModule } from "yargs";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import { isGitRepository } from "../utils/localGitOperations.js";
-import {
-  output,
-  outputError,
-  outputSection,
-  outputSuccess,
-  outputWarning,
-  setOutputOptions,
-} from "../utils/outputFormatter.js";
+import { output, outputError, outputSection, outputWarning, setOutputOptions } from "../utils/outputFormatter.js";
 import { PromptCancelledError } from "../utils/promptWithCancel.js";
 
 export const pruneAllCommand: CommandModule = {
@@ -44,7 +37,7 @@ export const pruneAllCommand: CommandModule = {
     // but the actual API calls are made within the individual command handlers
     createOctokitPlus();
 
-    output("🚀 Starting combined branch cleanup...");
+    output("👻 Starting combined branch cleanup...");
 
     let remoteSuccess = false;
     let localSuccess = false;
@@ -102,7 +95,7 @@ export const pruneAllCommand: CommandModule = {
       outputWarning("Cleanup completed with some errors.");
       process.exit(0);
     } else {
-      outputSuccess("All cleanup operations completed successfully!");
+      output("👻 All cleanup operations completed successfully!");
     }
   },
   command: "all [--dry-run] [--force] [repo]",

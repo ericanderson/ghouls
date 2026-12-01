@@ -241,10 +241,10 @@ Found 2 local branches that can be safely deleted.
 
 Deleting 2 local branches:
   Error deleting feature/user-auth: <error from git>
-  Deleted: fix/typo-fix (#124)
+  💀 Deleted: fix/typo-fix (#124)
 
 Summary:
-  Successfully deleted: 1 local branch
+  👻 Successfully deleted: 1 local branch
   Failed to delete: 1 local branch (see errors above)
   Skipped (unsafe): 0
 ```
@@ -290,17 +290,17 @@ Even if one phase encounters errors, the command will continue with the next pha
 
 ```
 $ ghouls all --force
-🚀 Starting combined branch cleanup...
+👻 Starting combined branch cleanup...
 
 === Phase 1: Remote Branch Cleanup ===
 Found 2 remote branches that can be safely deleted.
 
 Deleting 2 remote branches:
-  Deleted: heads/feature/old-feature (PR #101)
-  Deleted: heads/fix/bug-123 (PR #102)
+  💀 Deleted: heads/feature/old-feature (PR #101)
+  💀 Deleted: heads/fix/bug-123 (PR #102)
 
 Summary:
-  Successfully deleted: 2 remote branches
+  👻 Successfully deleted: 2 remote branches
 
 === Phase 2: Local Branch Cleanup ===
 Found 2 local branches that can be safely deleted.
@@ -308,17 +308,17 @@ Skipping 1 unsafe branch:
   - main (current branch)
 
 Deleting 2 local branches:
-  Deleted: feature/old-feature (#101)
-  Deleted: fix/bug-123 (#102)
+  💀 Deleted: feature/old-feature (#101)
+  💀 Deleted: fix/bug-123 (#102)
 
 Summary:
-  Successfully deleted: 2 local branches
+  👻 Successfully deleted: 2 local branches
   Skipped (unsafe): 1
 
 === Combined Cleanup Summary ===
 Remote cleanup: ✅ Success
 Local cleanup: ✅ Success
-✅ All cleanup operations completed successfully!
+👻 All cleanup operations completed successfully!
 ```
 
 # Development

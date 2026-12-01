@@ -192,7 +192,7 @@ class PruneLocalBranches {
         {
           type: "checkbox",
           name: "selectedBranches",
-          message: "Select branches to delete (Escape to cancel):",
+          message: "👻 Select branches to delete (Escape to cancel):",
           choices,
           pageSize: 20,
         },
@@ -249,7 +249,7 @@ class PruneLocalBranches {
           report(`[DRY RUN] Would delete: ${branch.name} (${prInfo})`);
         } else {
           deleteLocalBranch(branch.name);
-          report(`Deleted: ${branch.name} (${prInfo})`);
+          report(`💀 Deleted: ${branch.name} (${prInfo})`);
         }
         deletedCount++;
       } catch (error) {
@@ -268,7 +268,9 @@ class PruneLocalBranches {
     if (this.dryRun) {
       summaryItems.push(`Would delete: ${countBranches(deletedCount, "local")}`);
     } else {
-      summaryItems.push(`Successfully deleted: ${countBranches(deletedCount, "local")}`);
+      summaryItems.push(
+        `${deletedCount > 0 ? "👻 " : ""}Successfully deleted: ${countBranches(deletedCount, "local")}`,
+      );
     }
 
     if (errorCount > 0) {

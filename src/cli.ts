@@ -10,7 +10,7 @@ sourceMapSupport.install();
 export default function cli() {
   process.on("unhandledRejection", console.log);
   yargs(hideBin(process.argv))
-    .usage("$0 <cmd> [args]")
+    .usage("👻 $0 <cmd> [args]\n\nGhouls: clean up the branches of merged pull requests")
     .demandCommand()
     .command(withCancelHandling(prunePullRequestsCommand))
     .command(withCancelHandling(pruneLocalBranchesCommand))
