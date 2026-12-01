@@ -156,7 +156,7 @@ class PrunePullRequest {
         {
           type: "checkbox",
           name: "selected",
-          message: "Select remote branches to delete (Escape to cancel):",
+          message: "👻 Select remote branches to delete (Escape to cancel):",
           choices,
           pageSize: 20,
         },
@@ -209,7 +209,7 @@ class PrunePullRequest {
           report(`[DRY RUN] Would delete: ${ref} (PR #${pr.number})`);
         } else {
           await this.octokitPlus.deleteReference(pr.head);
-          report(`Deleted: ${ref} (PR #${pr.number})`);
+          report(`💀 Deleted: ${ref} (PR #${pr.number})`);
         }
         deletedCount++;
       } catch (error) {
@@ -228,7 +228,9 @@ class PrunePullRequest {
     if (this.dryRun) {
       summaryItems.push(`Would delete: ${countBranches(deletedCount, "remote")}`);
     } else {
-      summaryItems.push(`Successfully deleted: ${countBranches(deletedCount, "remote")}`);
+      summaryItems.push(
+        `${deletedCount > 0 ? "👻 " : ""}Successfully deleted: ${countBranches(deletedCount, "remote")}`,
+      );
     }
 
     if (errorCount > 0) {

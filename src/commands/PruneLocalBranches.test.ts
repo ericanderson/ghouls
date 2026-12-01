@@ -432,9 +432,9 @@ describe("PruneLocalBranches", () => {
       expect(mockedDeleteLocalBranch).toHaveBeenCalledWith("feature-2");
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 2 local branches that can be safely deleted.");
       expect(consoleLogSpy).toHaveBeenCalledWith("\nDeleting 2 local branches:");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: feature-1 (#1)");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: feature-2 (#2)");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 2 local branches");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  💀 Deleted: feature-1 (#1)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  💀 Deleted: feature-2 (#2)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  👻 Successfully deleted: 2 local branches");
       expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("Failed to delete"));
       expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
@@ -549,8 +549,8 @@ describe("PruneLocalBranches", () => {
       expect(mockedProgressBar).not.toHaveBeenCalled();
       expect(consoleLogSpy).toHaveBeenCalledWith("Scanning for local branches that can be safely deleted...");
       expect(consoleErrorSpy).toHaveBeenCalledWith("  Error deleting feature-1: Git deletion failed");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: feature-2 (#2)");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 1 local branch");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  💀 Deleted: feature-2 (#2)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  👻 Successfully deleted: 1 local branch");
       expect(consoleLogSpy).toHaveBeenCalledWith("  Failed to delete: 1 local branch (see errors above)");
     });
 
@@ -671,21 +671,21 @@ describe("PruneLocalBranches", () => {
 
         expect(mockedProgressBar).toHaveBeenCalledTimes(1);
         const bar = mockedProgressBar.mock.instances[0];
-        expect(bar.interrupt).toHaveBeenCalledWith("Deleted: feature-1 (#1)");
+        expect(bar.interrupt).toHaveBeenCalledWith("💀 Deleted: feature-1 (#1)");
         expect(bar.terminate).toHaveBeenCalled();
         // The regular messages still go to stdout
         expect(consoleLogSpy).toHaveBeenCalledWith("Scanning for local branches that can be safely deleted...");
         expect(consoleLogSpy).toHaveBeenCalledWith("Found 1 local branch");
         expect(consoleLogSpy).toHaveBeenCalledWith("\nDeleting 1 local branch:");
-        expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 1 local branch");
+        expect(consoleLogSpy).toHaveBeenCalledWith("  👻 Successfully deleted: 1 local branch");
       });
 
       it("should print plain result lines without a progress bar by default", async () => {
         await pruneLocalBranchesCommand.handler!({ dryRun: false, _: [], $0: "ghouls" });
 
         expect(mockedProgressBar).not.toHaveBeenCalled();
-        expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: feature-1 (#1)");
-        expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 1 local branch");
+        expect(consoleLogSpy).toHaveBeenCalledWith("  💀 Deleted: feature-1 (#1)");
+        expect(consoleLogSpy).toHaveBeenCalledWith("  👻 Successfully deleted: 1 local branch");
       });
     });
   });
