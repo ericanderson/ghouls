@@ -41,8 +41,9 @@ export interface PullRequest {
   title?: string;
 }
 
-function convert404(e: any) {
-  if (e.name === "HttpError" && e.code === 404) {
+export function convert404(e: any) {
+  // Octokit removed RequestError.code; status is the HTTP status
+  if (e.name === "HttpError" && e.status === 404) {
     // This is an expected error for when a ref doesnt exist. A-OK
     return undefined;
   }

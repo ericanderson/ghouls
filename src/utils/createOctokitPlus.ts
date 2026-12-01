@@ -36,6 +36,19 @@ export function createOctokitPlus() {
   const octokit = new Octokit({
     baseUrl,
     auth: token,
+    log: {
+      debug: () => {},
+      info: () => {},
+      warn: console.warn,
+      // Octokit logs every failed request here and then throws. A 404 is expected when a merged PR's
+      // branch is already gone (OctokitPlus.getReference handles it), so don't print a line for each one.
+      error: (message: string, ...rest: unknown[]) => {
+        if (typeof message === "string" && / - 404 with id /.test(message)) {
+          return;
+        }
+        console.error(message, ...rest);
+      },
+    },
   });
 
   return new OctokitPlus(octokit);
