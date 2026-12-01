@@ -87,15 +87,18 @@ In `ghouls all`, each phase shows its own selection. Cancelling any one stops th
 
 ## What makes a branch safe to delete
 
-A local branch is deleted only if all of these hold. Otherwise it is skipped, and the output says which check failed.
+A local branch is deleted only if it is not the current branch, no other worktree has it checked out (Git won't delete a branch a worktree is using, so Ghouls skips it and names the worktree), it is not protected, and one of these holds:
 
-- **Its pull request was merged.** Closed-but-unmerged pull requests don't count.
-- **It still points at the pull request's head.** If you committed to the branch after the pull request was merged, it is kept (`SHA mismatch with PR head`).
-- **It has no unpushed commits.**
-- **It is not the current branch, and no other worktree has it checked out.** Git won't delete a branch that a worktree is using, so Ghouls skips it and names the worktree.
-- **It is not protected.** By default `main`, `master`, `develop`, `dev`, `staging`, `production`, `prod`, release branches and hotfix branches are protected, and you can change the list (see [Configuration](#configuration)).
+- **It is exactly what a merged pull request merged:** the pull request was merged (closed-but-unmerged ones don't count), the branch still points at its head, and it has no unpushed commits. This covers squash and rebase merges.
+- **The default branch already holds all of it:** its tip is an ancestor of `origin/<default branch>`, the same test `git branch -d` uses, so nothing only the branch holds can be lost. This catches a local copy that is behind or past its pull request's head when the extra commits were merged too, and branches merged without a pull request. A branch with no merged pull request must also have commits of its own: one whose tip is on the default branch's own history, such as a branch just created from `main`, is kept (`no commits of its own`). The output labels these `merged into origin/main`.
 
-Ghouls deletes with `git branch -d` first. Git refuses squash- and rebase-merged branches whose remote branch is gone, because their commits never land on the base branch. For those, Ghouls force-deletes (`git branch -D`), but only if the branch still points at the merged pull request's head, and never a branch checked out in a worktree. The output marks these as `squash/rebase-merged`.
+Otherwise the branch is skipped, and the output says why, for example `SHA mismatch with PR head` for commits added after a squash merge, `no merged PR`, or `checked out in worktree <path>`.
+
+Before checking, Ghouls runs `git fetch origin` (also with `--dry-run`; it only updates remote-tracking refs), so it compares against the default branch as it is now. If the fetch fails, it says so and checks only the pull-request rule.
+
+The **protected** branches are, by default, `main`, `master`, `develop`, `dev`, `staging`, `production`, `prod`, release branches and hotfix branches, and you can change the list (see [Configuration](#configuration)).
+
+Ghouls deletes with `git branch -d` first. Git refuses a branch that HEAD and its upstream don't contain: squash- and rebase-merged branches whose remote branch is gone, and branches merged into `origin/<default branch>` while your local branch is behind it. For those, Ghouls force-deletes (`git branch -D`), but only if the branch still points at the commit it checked, and never a branch checked out in a worktree. Pull-request deletions forced this way are marked `squash/rebase-merged`.
 
 `ghouls remote` deletes a branch on GitHub only if its pull request was merged and the branch is not protected.
 

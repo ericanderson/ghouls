@@ -1,0 +1,127 @@
+import { execaSync } from "execa";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { deleteMergedBranch } from "../commands/PruneLocalBranches.js";
+import { getEffectiveConfig } from "../config/getEffectiveConfig.js";
+import { filterSafeBranches } from "./branchSafetyChecks.js";
+import { type DefaultBranchHistory, getLocalBranches, readDefaultBranchHistory } from "./localGitOperations.js";
+
+// Real git in throwaway repositories: a bare "origin", an "upstream" clone where merges land, and the user's clone.
+// No pull requests at all, so every branch found safe here is safe because origin/main holds it.
+
+let originalCwd: string;
+let root: string;
+let origin: string;
+let upstream: string;
+let clone: string;
+
+const git = (cwd: string, ...args: string[]) =>
+  execaSync(
+    "git",
+    ["-c", "user.name=ghouls-test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args],
+    { cwd },
+  ).stdout.trim();
+
+const commitFile = (cwd: string, name: string) => {
+  writeFileSync(join(cwd, name), `${name}\n`);
+  git(cwd, "add", name);
+  git(cwd, "commit", "-q", "-m", `add ${name}`);
+  return git(cwd, "rev-parse", "HEAD");
+};
+
+/** A branch in the user's clone with one commit, pushed and then merged on "GitHub" */
+const branchMergedUpstream = (name: string, how: "merge" | "squash") => {
+  git(clone, "switch", "-q", "-c", name, "main");
+  const head = commitFile(clone, `${name}.txt`);
+  git(clone, "push", "-q", "origin", name);
+  git(clone, "switch", "-q", "main");
+  git(upstream, "pull", "-q", "--ff-only", "origin", "main");
+  git(upstream, "fetch", "-q", "origin", name);
+  if (how === "merge") {
+    git(upstream, "merge", "-q", "--no-ff", "-m", `Merge ${name}`, "FETCH_HEAD");
+  } else {
+    git(upstream, "merge", "-q", "--squash", "FETCH_HEAD");
+    git(upstream, "commit", "-q", "-m", `${name} (squashed)`);
+  }
+  git(upstream, "push", "-q", "origin", "main");
+  return head;
+};
+
+const verdicts = (history: DefaultBranchHistory) =>
+  Object.fromEntries(
+    filterSafeBranches(getLocalBranches(), "main", new Map(), getEffectiveConfig(), history).map(
+      ({ branch, safetyCheck }) => [branch.name, safetyCheck],
+    ),
+  );
+
+const read = () => {
+  const result = readDefaultBranchHistory("main");
+  if ("error" in result) {
+    throw new Error(result.error);
+  }
+  return result;
+};
+
+describe("branches origin's default branch already holds, with real git", () => {
+  beforeEach(() => {
+    originalCwd = process.cwd();
+    root = realpathSync(mkdtempSync(join(tmpdir(), "ghouls-history-")));
+    origin = join(root, "origin.git");
+    upstream = join(root, "upstream");
+    clone = join(root, "clone");
+    git(root, "init", "-q", "--bare", "-b", "main", origin);
+    git(root, "clone", "-q", origin, upstream);
+    commitFile(upstream, "base.txt");
+    git(upstream, "push", "-q", "origin", "main");
+    git(root, "clone", "-q", origin, clone);
+    process.chdir(clone);
+  });
+
+  afterEach(() => {
+    process.chdir(originalCwd);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("finds a merge it only learns about by fetching, and keeps fresh, unmerged and squash-merged branches", () => {
+    branchMergedUpstream("merged", "merge");
+    branchMergedUpstream("squashed", "squash");
+    git(clone, "branch", "fresh", "main");
+    git(clone, "switch", "-q", "-c", "unmerged", "main");
+    commitFile(clone, "wip.txt");
+    git(clone, "switch", "-q", "main");
+
+    const result = verdicts(read());
+
+    expect(result.merged).toEqual({ safe: true, mergedInto: "origin/main" });
+    expect(result.fresh).toEqual({ safe: false, reason: "no commits of its own" });
+    expect(result.unmerged).toEqual({ safe: false, reason: "no merged PR" });
+    // A squash merge leaves the branch's own commit off main: only the pull-request rule can clear it
+    expect(result.squashed).toEqual({ safe: false, reason: "no merged PR" });
+  });
+
+  it("force-deletes a branch origin/main holds when HEAD does not, pinned to the checked commit", () => {
+    const head = branchMergedUpstream("merged", "merge");
+    // The local main has not pulled the merge, so `git branch -d` refuses: not merged into HEAD
+    expect(verdicts(read()).merged.safe).toBe(true);
+
+    expect(deleteMergedBranch("merged", head)).toBe("forced");
+    expect(git(clone, "branch", "--list", "merged")).toBe("");
+  });
+
+  it("reports why it can't read the history when origin is unreachable", () => {
+    git(clone, "remote", "set-url", "origin", join(root, "missing.git"));
+
+    const result = readDefaultBranchHistory("main");
+
+    expect(result).toHaveProperty("error");
+    expect((result as { error: string }).error).toContain("git fetch origin failed");
+  });
+
+  it("reports a default branch origin does not have", () => {
+    const result = readDefaultBranchHistory("trunk");
+
+    expect(result).toHaveProperty("error");
+  });
+});

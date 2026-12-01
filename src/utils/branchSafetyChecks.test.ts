@@ -89,6 +89,111 @@ describe("branchSafetyChecks", () => {
       });
     });
 
+    describe("branches the default branch already holds", () => {
+      const history = (contained: string[], firstParent: string[] = []) => ({
+        ref: "origin/main",
+        containedTips: new Set(contained),
+        firstParentLine: new Set(firstParent),
+      });
+
+      it("allows a branch with no PR whose commits are all on the default branch", () => {
+        const branch = createLocalBranch("merged-locally", "abc123");
+
+        const result = isBranchSafeToDelete(branch, "main", undefined, defaults, history(["abc123"]));
+
+        expect(result).toEqual({ safe: true, mergedInto: "origin/main" });
+        expect(mockedGetBranchStatus).not.toHaveBeenCalled();
+      });
+
+      it("keeps a branch with no PR whose tip is on the default branch's first-parent line", () => {
+        const branch = createLocalBranch("just-created", "abc123");
+
+        const result = isBranchSafeToDelete(branch, "main", undefined, defaults, history(["abc123"], ["abc123"]));
+
+        expect(result).toEqual({ safe: false, reason: "no commits of its own" });
+      });
+
+      it("keeps a branch with no PR that the default branch does not hold", () => {
+        const branch = createLocalBranch("unmerged", "abc123");
+
+        const result = isBranchSafeToDelete(branch, "main", undefined, defaults, history(["other"]));
+
+        expect(result).toEqual({ safe: false, reason: "no merged PR" });
+      });
+
+      it("allows a branch behind or past its merged PR's head when the default branch holds it", () => {
+        const branch = createLocalBranch("feature-branch", "abc123");
+        const pr = createPullRequest("def456", "merge-sha");
+
+        expect(isBranchSafeToDelete(branch, "main", pr, defaults, history(["abc123"]))).toEqual({
+          safe: true,
+          mergedInto: "origin/main",
+        });
+        // With a merged PR for the branch, a tip on the first-parent line (fast-forwarded to the merge) is fine too
+        expect(isBranchSafeToDelete(branch, "main", pr, defaults, history(["abc123"], ["abc123"]))).toEqual({
+          safe: true,
+          mergedInto: "origin/main",
+        });
+      });
+
+      it("still keeps a SHA mismatch the default branch does not hold, such as commits after a squash merge", () => {
+        const branch = createLocalBranch("feature-branch", "abc123");
+        const pr = createPullRequest("def456", "merge-sha");
+
+        expect(isBranchSafeToDelete(branch, "main", pr, defaults, history([]))).toEqual({
+          safe: false,
+          reason: "SHA mismatch with PR head",
+        });
+      });
+
+      it("allows a branch whose upstream is behind, when the default branch holds it", () => {
+        const branch = createLocalBranch("feature-branch", "abc123");
+        mockedGetBranchStatus.mockReturnValue({ ahead: 2, behind: 0 });
+
+        const result = isBranchSafeToDelete(
+          branch,
+          "main",
+          createPullRequest("abc123", "merge-sha"),
+          defaults,
+          history(["abc123"]),
+        );
+
+        expect(result).toEqual({ safe: true, mergedInto: "origin/main" });
+      });
+
+      it("prefers the pull-request rule when it holds, without the mergedInto label", () => {
+        const branch = createLocalBranch("feature-branch", "abc123");
+        mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
+
+        const result = isBranchSafeToDelete(
+          branch,
+          "main",
+          createPullRequest("abc123", "merge-sha"),
+          defaults,
+          history(["abc123"]),
+        );
+
+        expect(result).toEqual({ safe: true });
+      });
+
+      it("never overrides the current, protected or worktree checks", () => {
+        const contained = history(["abc123"]);
+        expect(isBranchSafeToDelete(createLocalBranch("x", "abc123", true), "x", undefined, defaults, contained))
+          .toEqual({ safe: false, reason: "current branch" });
+        expect(isBranchSafeToDelete(createLocalBranch("develop", "abc123"), "main", undefined, defaults, contained))
+          .toEqual({ safe: false, reason: "protected branch" });
+        expect(
+          isBranchSafeToDelete(
+            { ...createLocalBranch("x", "abc123"), worktreePath: "/wt" },
+            "main",
+            undefined,
+            defaults,
+            contained,
+          ),
+        ).toEqual({ safe: false, reason: "checked out in worktree /wt" });
+      });
+    });
+
     describe("worktree checks", () => {
       it("should not allow deleting a merged branch checked out in another worktree", () => {
         const branch = { ...createLocalBranch("feature-branch", "abc123"), worktreePath: "/repo/.worktrees/feature" };

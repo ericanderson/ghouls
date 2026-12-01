@@ -60,7 +60,7 @@ describe("deleting merged branches with real git", () => {
     git("switch", "-q", "main");
     git("merge", "-q", "--no-ff", "-m", "Merge feature", "feature");
 
-    expect(deleteMergedBranch("feature", mergedPR("feature", featureSha))).toBe("normal");
+    expect(deleteMergedBranch("feature", featureSha)).toBe("normal");
     expect(branchExists("feature")).toBe(false);
   });
 
@@ -71,7 +71,7 @@ describe("deleting merged branches with real git", () => {
     git("merge", "-q", "--squash", "feature");
     git("commit", "-q", "-m", "feat: feature (#7)");
 
-    expect(deleteMergedBranch("feature", mergedPR("feature", featureSha))).toBe("forced");
+    expect(deleteMergedBranch("feature", featureSha)).toBe("forced");
     expect(branchExists("feature")).toBe(false);
   });
 
@@ -85,8 +85,8 @@ describe("deleting merged branches with real git", () => {
     commitFile("more.txt", "unmerged work\n", "wip: more");
     git("switch", "-q", "main");
 
-    expect(() => deleteMergedBranch("feature", mergedPR("feature", mergedHead))).toThrow(
-      "not the merged PR head",
+    expect(() => deleteMergedBranch("feature", mergedHead)).toThrow(
+      "not the checked commit",
     );
     expect(branchExists("feature")).toBe(true);
   });

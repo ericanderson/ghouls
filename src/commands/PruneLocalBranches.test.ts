@@ -13,6 +13,7 @@ import {
   getCurrentBranch,
   getLocalBranches,
   isGitRepository,
+  readDefaultBranchHistory,
 } from "../utils/localGitOperations.js";
 import type { LocalBranch } from "../utils/localGitOperations.js";
 import { PromptCancelledError } from "../utils/promptWithCancel.js";
@@ -42,6 +43,7 @@ const mockedForceDeleteBranchAtSha = vi.mocked(forceDeleteBranchAtSha);
 const mockedIsGitRepository = vi.mocked(isGitRepository);
 const mockedGetBranchStatus = vi.mocked(getBranchStatus);
 const mockedFilterSafeBranches = vi.mocked(filterSafeBranches);
+const mockedReadDefaultBranchHistory = vi.mocked(readDefaultBranchHistory);
 const mockedLoadConfig = vi.mocked(loadConfig);
 const mockedInquirer = vi.mocked(inquirer);
 const mockedProgressBar = vi.mocked(ProgressBar);
@@ -592,7 +594,7 @@ describe("PruneLocalBranches", () => {
         expect(consoleLogSpy).toHaveBeenCalledWith("  💀 Deleted: feature-1 (#1)");
       });
 
-      it("falls back to a force delete pinned to the merged PR head when git branch -d refuses", async () => {
+      it("falls back to a force delete pinned to the checked commit when git branch -d refuses", async () => {
         const pr1 = setUp();
         mockedDeleteLocalBranch.mockImplementationOnce(() => {
           throw new Error("error: the branch 'feature-1' is not fully merged");
@@ -611,15 +613,72 @@ describe("PruneLocalBranches", () => {
           throw new Error("not fully merged");
         });
         mockedForceDeleteBranchAtSha.mockImplementationOnce(() => {
-          throw new Error("Failed to delete branch feature-1: it now points at 9999999, not the merged PR head abc123");
+          throw new Error("Failed to delete branch feature-1: it now points at 9999999, not the checked commit abc123");
         });
 
         await pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" });
 
         expect(consoleErrorSpy).toHaveBeenCalledWith(
-          "  Error deleting feature-1: Failed to delete branch feature-1: it now points at 9999999, not the merged PR head abc123",
+          "  Error deleting feature-1: Failed to delete branch feature-1: it now points at 9999999, not the checked commit abc123",
         );
         expect(consoleLogSpy).toHaveBeenCalledWith("  Failed to delete: 1 local branch (see errors above)");
+      });
+    });
+
+    describe("branches origin's default branch already holds", () => {
+      const history = { ref: "origin/main", containedTips: new Set(["abc123"]), firstParentLine: new Set<string>() };
+
+      const setUp = () => {
+        const branches = [createLocalBranch("merged-locally", "abc123")];
+        mockedGetLocalBranches.mockReturnValue(branches);
+        mockedGetCurrentBranch.mockReturnValue("main");
+        mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+        (mockOctokitPlus.getPullRequests as any).mockImplementation(() => (async function*() {})());
+        return branches;
+      };
+
+      it("passes the history to the safety checks and labels the deletion with the default branch", async () => {
+        const branches = setUp();
+        mockedReadDefaultBranchHistory.mockReturnValue(history);
+        mockedFilterSafeBranches.mockReturnValue([
+          { branch: branches[0], safetyCheck: { safe: true, mergedInto: "origin/main" } },
+        ]);
+        mockedDeleteLocalBranch.mockImplementationOnce(() => {
+          throw new Error("error: the branch 'merged-locally' is not fully merged");
+        });
+
+        await pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" });
+
+        expect(mockedReadDefaultBranchHistory).toHaveBeenCalledWith("main");
+        expect(mockedFilterSafeBranches).toHaveBeenCalledWith(
+          branches,
+          "main",
+          expect.any(Map),
+          expect.anything(),
+          history,
+        );
+        expect(mockedForceDeleteBranchAtSha).toHaveBeenCalledWith("merged-locally", "abc123");
+        // Forced only because HEAD doesn't hold it: not a squash or rebase merge
+        expect(consoleLogSpy).toHaveBeenCalledWith("  💀 Deleted: merged-locally (merged into origin/main)");
+      });
+
+      it("warns and falls back to pull requests alone when origin can't be read", async () => {
+        setUp();
+        mockedReadDefaultBranchHistory.mockReturnValue({ error: "git fetch origin failed: offline" });
+        mockedFilterSafeBranches.mockReturnValue([]);
+
+        await pruneLocalBranchesCommand.handler!({ dryRun: true, force: false, _: [], $0: "ghouls" });
+
+        expect(consoleLogSpy).toHaveBeenCalledWith(
+          "⚠️  git fetch origin failed: offline. Only branches of merged pull requests are checked.",
+        );
+        expect(mockedFilterSafeBranches).toHaveBeenCalledWith(
+          expect.any(Array),
+          "main",
+          expect.any(Map),
+          expect.anything(),
+          undefined,
+        );
       });
     });
 
