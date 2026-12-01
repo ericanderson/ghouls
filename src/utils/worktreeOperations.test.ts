@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { findChangeSince, parseLsofOutput, parseWorktreeList } from "./worktreeOperations.js";
+import { parseLsofOutput, parseWorktreeList, scanTree } from "./worktreeOperations.js";
 
 describe("parseWorktreeList", () => {
   it("parses main, branch, detached, locked and prunable entries", () => {
@@ -91,7 +91,7 @@ describe("parseLsofOutput", () => {
   });
 });
 
-describe("findChangeSince", () => {
+describe("scanTree", () => {
   const HOUR = 60 * 60 * 1000;
   const NOW = Date.now();
   const OLD = (NOW - 200 * HOUR) / 1000;
@@ -118,39 +118,58 @@ describe("findChangeSince", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  const changed = (path: string) => ({ kind: "changed", path });
+
   it("finds nothing when every file is older than the threshold", () => {
-    expect(findChangeSince(root, SINCE)).toBeUndefined();
+    expect(scanTree(root, SINCE)).toBeUndefined();
   });
 
   it("finds a recently modified file deep in the tree", () => {
     utimesSync(join(root, "src", "deep", "index.ts"), RECENT, RECENT);
-    expect(findChangeSince(root, SINCE)).toBe(join("src", "deep", "index.ts"));
+    expect(scanTree(root, SINCE)).toEqual(changed(join("src", "deep", "index.ts")));
   });
 
   it("counts a folder whose entries changed", () => {
     utimesSync(join(root, "src"), RECENT, RECENT);
-    expect(findChangeSince(root, SINCE)).toBe("src");
+    expect(scanTree(root, SINCE)).toEqual(changed("src"));
   });
 
   it("counts the worktree folder itself", () => {
     utimesSync(root, RECENT, RECENT);
-    expect(findChangeSince(root, SINCE)).toBe(".");
+    expect(scanTree(root, SINCE)).toEqual(changed("."));
   });
 
-  it.each([".git", "node_modules", "target"])("ignores %s, at any depth", name => {
+  it.each(["node_modules", "target"])("ignores %s, at any depth", name => {
     for (const dir of [root, join(root, "src")]) {
       mkdirSync(join(dir, name));
       writeFileSync(join(dir, name, "touched"), "new\n");
       utimesSync(join(dir, name), RECENT, RECENT);
     }
     setOld("src", ".");
-    expect(findChangeSince(root, SINCE)).toBeUndefined();
+    expect(scanTree(root, SINCE)).toBeUndefined();
   });
 
-  it("ignores a .git file, as in a linked worktree", () => {
+  it("ignores the worktree's own .git, file or folder", () => {
     writeFileSync(join(root, ".git"), "gitdir: /elsewhere\n");
     setOld(".");
-    expect(findChangeSince(root, SINCE)).toBeUndefined();
+    expect(scanTree(root, SINCE)).toBeUndefined();
+
+    rmSync(join(root, ".git"));
+    mkdirSync(join(root, ".git"));
+    writeFileSync(join(root, ".git", "index"), "new\n");
+    utimesSync(join(root, ".git"), RECENT, RECENT);
+    setOld(".");
+    expect(scanTree(root, SINCE)).toBeUndefined();
+  });
+
+  it.each([
+    ["a nested worktree or submodule (.git file)", (dir: string) => writeFileSync(join(dir, ".git"), "gitdir: /x\n")],
+    ["a nested clone (.git folder)", (dir: string) => mkdirSync(join(dir, ".git"))],
+  ])("reports %s, however old", (_, makeGit) => {
+    const nested = join(root, "src", "deep");
+    makeGit(nested);
+    setOld("src/deep/.git", "src/deep", "src", ".");
+    expect(scanTree(root, SINCE)).toEqual({ kind: "repository", path: join("src", "deep") });
   });
 
   it("does not follow a symlink to a folder", () => {
@@ -161,13 +180,13 @@ describe("findChangeSince", () => {
       // The link itself is old; only the folder it points at changed
       lutimesSync(join(root, "link"), OLD, OLD);
       setOld(".");
-      expect(findChangeSince(root, SINCE)).toBeUndefined();
+      expect(scanTree(root, SINCE)).toBeUndefined();
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
   });
 
   it("throws when the worktree folder is missing", () => {
-    expect(() => findChangeSince(join(root, "missing"), SINCE)).toThrow();
+    expect(() => scanTree(join(root, "missing"), SINCE)).toThrow();
   });
 });

@@ -1,4 +1,3 @@
-import { realpathSync } from "node:fs";
 import ProgressBar from "progress";
 import type { CommandModule } from "yargs";
 import type { OctokitPlus, PullRequest } from "../OctokitPlus.js";
@@ -16,8 +15,8 @@ import {
 import { promptWithCancel } from "../utils/promptWithCancel.js";
 import {
   fetchOrigin,
-  findChangeSince,
   getFirstParentCommits,
+  hasCommitsOnlyInHeadHistory,
   hasLocalChanges,
   isAncestor,
   listProcessWorkingDirectories,
@@ -26,6 +25,8 @@ import {
   pruneWorktrees,
   removeWorktree,
   resolveCommit,
+  scanTree,
+  toRealPath,
   type WorktreeEntry,
 } from "../utils/worktreeOperations.js";
 import {
@@ -105,6 +106,7 @@ function createWorktreeFacts(
     },
     newestPullRequest: branch => newestPullRequests.get(branch),
     hasLocalChanges,
+    hasCommitsOnlyInHeadHistory,
     processesUsing: worktreeRealPath => {
       if (!processes) {
         try {
@@ -118,7 +120,7 @@ function createWorktreeFacts(
       }
       return processes.list.filter(info => isInsideDirectory(info.cwd, worktreeRealPath));
     },
-    findChangeSince,
+    scanTree,
   };
 }
 
@@ -259,7 +261,7 @@ export class PruneWorktrees {
     }
 
     const facts = createWorktreeFacts(this.cwd, defaultRef, newestPullRequests, this.listProcesses);
-    const options = { now: this.now(), currentDirectory: realpathSync(this.cwd) };
+    const options = this.checkOptions(worktrees);
 
     const removable: Array<{ entry: WorktreeEntry; pr?: PullRequest }> = [];
     const stale: WorktreeEntry[] = [];
@@ -334,10 +336,16 @@ export class PruneWorktrees {
       selections = selected;
     }
 
-    const toRemove = selections.filter((s): s is Extract<Selection, { kind: "remove" }> => s.kind === "remove");
+    let toRemove = selections.filter((s): s is Extract<Selection, { kind: "remove" }> => s.kind === "remove");
     const prune = selections.some(s => s.kind === "prune");
 
-    const results = { removed: 0, failed: 0, pruned: 0, pruneFailed: 0 };
+    const results = { removed: 0, failed: 0, pruned: 0, pruneFailed: 0, keptOnRecheck: 0 };
+
+    // The selection can stay open for any length of time: check the chosen worktrees again, with a fresh worktree
+    // list, process list and clock, so one that became busy, changed, or got a worktree nested in it is kept
+    if (toRemove.length > 0 && !this.force && !this.dryRun) {
+      toRemove = this.recheck(toRemove, defaultRef, newestPullRequests, results);
+    }
 
     if (toRemove.length > 0) {
       output(`\n${this.dryRun ? "Would remove" : "Removing"} ${countWorktrees(toRemove.length)}:`);
@@ -367,9 +375,51 @@ export class PruneWorktrees {
     if (results.pruneFailed > 0) {
       summaryItems.push(`Failed to prune: ${countStaleEntries(results.pruneFailed)} (see errors above)`);
     }
-    summaryItems.push(`Kept: ${kept.length}`);
+    summaryItems.push(`Kept: ${kept.length + results.keptOnRecheck}`);
 
     outputSummary(summaryItems);
+  }
+
+  private checkOptions(worktrees: WorktreeEntry[]) {
+    return {
+      now: this.now(),
+      currentDirectory: toRealPath(this.cwd),
+      worktreeRealPaths: worktrees.map(entry => entry.realPath),
+    };
+  }
+
+  /**
+   * Runs every check again on the selected worktrees and returns the ones still safe to remove, reporting the rest.
+   */
+  private recheck(
+    toRemove: Array<{ kind: "remove"; entry: WorktreeEntry; pr?: PullRequest }>,
+    defaultRef: string,
+    newestPullRequests: Map<string, PullRequest>,
+    results: { keptOnRecheck: number },
+  ) {
+    const worktrees = listWorktrees(this.cwd);
+    const facts = createWorktreeFacts(this.cwd, defaultRef, newestPullRequests, this.listProcesses);
+    const options = this.checkOptions(worktrees);
+
+    return toRemove.filter(selection => {
+      const current = worktrees.find(entry => entry.realPath === selection.entry.realPath);
+      const verdict = current
+        ? evaluateWorktree(current, facts, options)
+        : { action: "keep" as const, reason: "no longer listed by git" };
+
+      if (verdict.action === "remove" && current?.head === selection.entry.head) {
+        return true;
+      }
+
+      const reason = verdict.action === "keep"
+        ? verdict.reason
+        : verdict.action === "prune"
+        ? "folder is gone"
+        : "HEAD moved";
+      output(`  Keeping ${describeWorktree(selection.entry, selection.pr, reason)}: changed while the selection was open`);
+      results.keptOnRecheck++;
+      return false;
+    });
   }
 
   private removeAll(

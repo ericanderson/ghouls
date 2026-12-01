@@ -21,15 +21,27 @@ export interface WorktreeFacts {
   hasLocalChanges(worktreePath: string): boolean;
   /** Processes whose working directory is inside the worktree */
   processesUsing(worktreeRealPath: string): ProcessInfo[];
-  /** A file modified after `sinceMs` (relative to the worktree), or undefined if there is none */
-  findChangeSince(worktreePath: string, sinceMs: number): string | undefined;
+  /**
+   * Commits that only this worktree's HEAD history (its reflog) reaches: no branch, tag, remote-tracking ref or other
+   * worktree's HEAD does. Asked only for a detached HEAD, where commits made and then left behind live nowhere else.
+   */
+  hasCommitsOnlyInHeadHistory(worktreePath: string): boolean;
+  /**
+   * The first thing in the worktree's folder that stops removal: a file modified after `sinceMs`, or another git
+   * repository or submodule inside it. Paths are relative to the worktree. Undefined when there is neither.
+   */
+  scanTree(worktreePath: string, sinceMs: number): TreeFinding | undefined;
 }
+
+export type TreeFinding = { kind: "changed"; path: string } | { kind: "repository"; path: string };
 
 export interface WorktreeCheckOptions {
   /** The current time in milliseconds */
   now: number;
   /** The real path of the directory ghouls runs in */
   currentDirectory: string;
+  /** The real paths of every worktree git lists, the main one included */
+  worktreeRealPaths: readonly string[];
 }
 
 export type WorktreeVerdict =
@@ -69,6 +81,14 @@ export function evaluateWorktree(
   }
   if (isInsideDirectory(options.currentDirectory, entry.realPath)) {
     return { action: "keep", reason: "current directory" };
+  }
+  // `git worktree remove` deletes ignored files too, so a worktree nested in an ignored folder of this one (such as
+  // .claude/worktrees/) would be deleted with it, whatever state it is in
+  const nested = options.worktreeRealPaths.find(path =>
+    path !== entry.realPath && isInsideDirectory(path, entry.realPath)
+  );
+  if (nested) {
+    return { action: "keep", reason: `contains worktree ${nested}` };
   }
 
   const head = entry.head;
@@ -114,6 +134,18 @@ export function evaluateWorktree(
     return keep(`could not check whether it is merged: ${errorMessage(error)}`);
   }
 
+  // Commits made on a detached HEAD and then left behind are reachable only from this worktree's reflog, which
+  // `git worktree remove` deletes
+  if (entry.detached) {
+    try {
+      if (facts.hasCommitsOnlyInHeadHistory(entry.path)) {
+        return keep("commits only in its HEAD history (detached HEAD)");
+      }
+    } catch (error) {
+      return keep(`could not check its HEAD history: ${errorMessage(error)}`);
+    }
+  }
+
   try {
     if (facts.hasLocalChanges(entry.path)) {
       return keep("uncommitted changes");
@@ -132,9 +164,12 @@ export function evaluateWorktree(
   }
 
   try {
-    const changed = facts.findChangeSince(entry.path, options.now - IDLE_HOURS * 60 * 60 * 1000);
-    if (changed !== undefined) {
-      return keep(`changed in the last ${IDLE_HOURS}h (${changed})`);
+    const finding = facts.scanTree(entry.path, options.now - IDLE_HOURS * 60 * 60 * 1000);
+    if (finding?.kind === "changed") {
+      return keep(`changed in the last ${IDLE_HOURS}h (${finding.path})`);
+    }
+    if (finding?.kind === "repository") {
+      return keep(`contains a git repository (${finding.path})`);
     }
   } catch (error) {
     return keep(`could not check for recent changes: ${errorMessage(error)}`);
