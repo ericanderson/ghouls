@@ -68,7 +68,7 @@ describe("pruneWorktreesCommand", () => {
   });
 
   it("is registered as the worktrees command", () => {
-    expect(pruneWorktreesCommand.command).toBe("worktrees [--dry-run] [--force] [repo]");
+    expect(pruneWorktreesCommand.command).toBe("worktrees [repo]");
   });
 });
 

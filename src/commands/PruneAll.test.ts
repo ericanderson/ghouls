@@ -349,7 +349,7 @@ describe("PruneAll", () => {
 
   describe("Command Configuration", () => {
     it("should have correct command definition", () => {
-      expect(pruneAllCommand.command).toBe("all [--dry-run] [--force] [repo]");
+      expect(pruneAllCommand.command).toBe("all [repo]");
       expect(pruneAllCommand.describe).toBe("Clean up merged remote branches, worktrees and local branches");
     });
 

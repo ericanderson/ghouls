@@ -83,7 +83,7 @@ export const pruneLocalBranchesCommand: CommandModule = {
 
     await pruneLocalBranches.perform();
   },
-  command: "local [--dry-run] [--force] [repo]",
+  command: "local [repo]",
   describe: "Delete merged local branches from pull requests",
   builder: yargs =>
     yargs
