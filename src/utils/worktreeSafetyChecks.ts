@@ -17,8 +17,8 @@ export interface WorktreeFacts {
   isAncestorOfDefaultBranch(sha: string): boolean;
   /** The most recently created pull request for the branch, merged or not */
   newestPullRequest(branch: string): PullRequest | undefined;
-  /** `git status --porcelain` is not empty */
-  hasLocalChanges(worktreePath: string): boolean;
+  /** What `git status --porcelain` shows: nothing, only tracked files deleted from the working tree, or anything else */
+  readLocalChanges(worktreePath: string): LocalChanges;
   /** Processes whose working directory is inside the worktree */
   processesUsing(worktreeRealPath: string): ProcessInfo[];
   /**
@@ -35,6 +35,12 @@ export interface WorktreeFacts {
 
 export type TreeFinding = { kind: "changed"; path: string } | { kind: "repository"; path: string };
 
+/**
+ * A worktree's uncommitted state. `deleted-only` means every change is a tracked file deleted from the working tree
+ * and not staged (` D`), with nothing untracked: restoring those files from HEAD loses nothing.
+ */
+export type LocalChanges = { kind: "clean" } | { kind: "deleted-only"; paths: string[] } | { kind: "dirty" };
+
 export interface WorktreeCheckOptions {
   /** The current time in milliseconds */
   now: number;
@@ -45,7 +51,8 @@ export interface WorktreeCheckOptions {
 }
 
 export type WorktreeVerdict =
-  | { action: "remove"; pr?: PullRequest }
+  /** `restore`: tracked files deleted from the working tree, restored from HEAD so plain `git worktree remove` works */
+  | { action: "remove"; pr?: PullRequest; restore?: string[] }
   | { action: "prune" }
   | { action: "keep"; reason: string; pr?: PullRequest };
 
@@ -146,9 +153,16 @@ export function evaluateWorktree(
     }
   }
 
+  // Deleted tracked files are still in HEAD, so they are the one change worth restoring and removing anyway; git
+  // itself refuses to remove a worktree with them
+  let restore: string[] | undefined;
   try {
-    if (facts.hasLocalChanges(entry.path)) {
+    const changes = facts.readLocalChanges(entry.path);
+    if (changes.kind === "dirty") {
       return keep("uncommitted changes");
+    }
+    if (changes.kind === "deleted-only") {
+      restore = changes.paths;
     }
   } catch (error) {
     return keep(`could not read git status: ${errorMessage(error)}`);
@@ -175,5 +189,5 @@ export function evaluateWorktree(
     return keep(`could not check for recent changes: ${errorMessage(error)}`);
   }
 
-  return { action: "remove", pr };
+  return restore ? { action: "remove", pr, restore } : { action: "remove", pr };
 }

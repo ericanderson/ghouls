@@ -1,7 +1,7 @@
 import { execaSync } from "execa";
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
-import type { TreeFinding } from "./worktreeSafetyChecks.js";
+import type { LocalChanges, TreeFinding } from "./worktreeSafetyChecks.js";
 
 /**
  * One entry of `git worktree list --porcelain`.
@@ -197,20 +197,72 @@ export function getFirstParentCommits(cwd: string, ref: string): Set<string> {
 }
 
 /**
- * Whether a worktree has modified, staged or untracked files (`git status --porcelain` is not empty).
- * Ignored files don't count.
+ * Parses `git status --porcelain=v1 -z`: each entry is "XY path", and a rename or copy is followed by its old path as
+ * a separate field. Returns `deleted-only` when every entry is ` D` (deleted from the working tree, not staged).
  */
-export function hasLocalChanges(worktreePath: string): boolean {
-  const { stdout, stderr, exitCode } = execaSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
-    cwd: worktreePath,
-    timeout: 30000,
-    reject: false,
-  });
+export function parseLocalChanges(stdout: string): LocalChanges {
+  const fields = stdout.split("\0");
+  const deleted: string[] = [];
+  let entries = 0;
+
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    if (field === "") {
+      continue;
+    }
+    entries++;
+    const status = field.slice(0, 2);
+    if (status.includes("R") || status.includes("C")) {
+      i++; // skip the old path
+    }
+    if (status === " D") {
+      deleted.push(field.slice(3));
+    }
+  }
+
+  if (entries === 0) {
+    return { kind: "clean" };
+  }
+  return deleted.length === entries ? { kind: "deleted-only", paths: deleted } : { kind: "dirty" };
+}
+
+/**
+ * A worktree's modified, staged, deleted and untracked files, from `git status`. Ignored files don't count.
+ */
+export function readLocalChanges(worktreePath: string): LocalChanges {
+  const { stdout, stderr, exitCode } = execaSync(
+    "git",
+    ["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+    { cwd: worktreePath, timeout: 30000, reject: false },
+  );
 
   if (exitCode !== 0) {
     throw new Error(stderr.trim() || `git status exited with ${exitCode}`);
   }
-  return stdout.trim() !== "";
+  return parseLocalChanges(stdout);
+}
+
+/**
+ * Restores exactly these tracked files from HEAD into the working tree. The paths are literal (no pattern matching),
+ * passed NUL-separated on stdin.
+ */
+export function restoreDeletedFiles(worktreePath: string, paths: string[]): void {
+  const { stderr, exitCode } = execaSync(
+    "git",
+    [
+      "--literal-pathspecs",
+      "restore",
+      "--source=HEAD",
+      "--worktree",
+      "--pathspec-from-file=-",
+      "--pathspec-file-nul",
+    ],
+    { cwd: worktreePath, input: paths.join("\0"), timeout: 60000, reject: false },
+  );
+
+  if (exitCode !== 0) {
+    throw new Error(`could not restore deleted files: ${stderr.trim() || `git restore exited with ${exitCode}`}`);
+  }
 }
 
 /**
@@ -346,12 +398,29 @@ export function getWorktreeHead(worktreePath: string): string {
  * untracked files or is locked. Checks first that the worktree still has `expectedHead` checked out, so a commit made
  * since the checks ran is not removed with it.
  */
-export function removeWorktree(cwd: string, worktreePath: string, expectedHead: string): void {
+export function removeWorktree(
+  cwd: string,
+  worktreePath: string,
+  expectedHead: string,
+  restore: string[] = [],
+): void {
   const currentHead = getWorktreeHead(worktreePath);
   if (currentHead !== expectedHead) {
     throw new Error(
       `HEAD moved to ${currentHead.slice(0, 7)} since it was checked (was ${expectedHead.slice(0, 7)})`,
     );
+  }
+
+  // Restore deleted tracked files only while they are still the worktree's only changes, and exactly those files
+  if (restore.length > 0) {
+    const changes = readLocalChanges(worktreePath);
+    const same = changes.kind === "deleted-only"
+      && changes.paths.length === restore.length
+      && changes.paths.every(path => restore.includes(path));
+    if (!same) {
+      throw new Error("its uncommitted changes changed since it was checked");
+    }
+    restoreDeletedFiles(worktreePath, restore);
   }
 
   const { stderr, exitCode } = execaSync("git", ["worktree", "remove", worktreePath], {

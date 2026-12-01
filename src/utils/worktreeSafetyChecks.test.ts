@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PullRequest } from "../OctokitPlus.js";
 import type { WorktreeEntry } from "./worktreeOperations.js";
-import { evaluateWorktree, IDLE_HOURS, isInsideDirectory, type WorktreeFacts } from "./worktreeSafetyChecks.js";
+import {
+  evaluateWorktree,
+  IDLE_HOURS,
+  isInsideDirectory,
+  type LocalChanges,
+  type WorktreeFacts,
+} from "./worktreeSafetyChecks.js";
 
 const HEAD = "a".repeat(40);
 const NOW = Date.UTC(2026, 11, 1);
@@ -33,7 +39,7 @@ const facts = (overrides: Partial<WorktreeFacts> = {}): WorktreeFacts => ({
   isOnFirstParentLine: vi.fn(() => false),
   isAncestorOfDefaultBranch: vi.fn(() => true),
   newestPullRequest: vi.fn(() => undefined),
-  hasLocalChanges: vi.fn(() => false),
+  readLocalChanges: vi.fn((): LocalChanges => ({ kind: "clean" })),
   processesUsing: vi.fn(() => []),
   hasCommitsOnlyInHeadHistory: vi.fn(() => false),
   scanTree: vi.fn(() => undefined),
@@ -46,6 +52,15 @@ describe("evaluateWorktree", () => {
   describe("removes", () => {
     it("a worktree whose HEAD is an ancestor of the default branch", () => {
       expect(evaluateWorktree(entry(), facts(), options)).toEqual({ action: "remove", pr: undefined });
+    });
+
+    it("a merged worktree whose only changes are deleted tracked files, restoring them first", () => {
+      const f = facts({ readLocalChanges: () => ({ kind: "deleted-only", paths: ["a.txt", "dir/b.txt"] }) });
+      expect(evaluateWorktree(entry(), f, options)).toEqual({
+        action: "remove",
+        pr: undefined,
+        restore: ["a.txt", "dir/b.txt"],
+      });
     });
 
     it("a squash- or rebase-merged worktree whose HEAD is the merged PR's head", () => {
@@ -159,7 +174,15 @@ describe("evaluateWorktree", () => {
     });
 
     it("a worktree with uncommitted changes", () => {
-      expect(keepReason(entry(), facts({ hasLocalChanges: () => true }))).toBe("uncommitted changes");
+      expect(keepReason(entry(), facts({ readLocalChanges: () => ({ kind: "dirty" }) }))).toBe("uncommitted changes");
+    });
+
+    it("a worktree whose only changes are deleted files, if a later check fails", () => {
+      const f = facts({
+        readLocalChanges: () => ({ kind: "deleted-only", paths: ["a.txt"] }),
+        processesUsing: () => [{ pid: 9, command: "zsh", cwd: "/repo/.worktrees/feature" }],
+      });
+      expect(keepReason(entry(), f)).toBe("in use by zsh (pid 9)");
     });
 
     it("a worktree a process is using, naming the process", () => {
@@ -201,7 +224,10 @@ describe("evaluateWorktree", () => {
     });
 
     it("a worktree next to one whose path only shares a prefix is not treated as nesting", () => {
-      const siblingOptions = { ...options, worktreeRealPaths: [...options.worktreeRealPaths, "/repo/.worktrees/feature2"] };
+      const siblingOptions = {
+        ...options,
+        worktreeRealPaths: [...options.worktreeRealPaths, "/repo/.worktrees/feature2"],
+      };
       expect(evaluateWorktree(entry(), facts(), siblingOptions).action).toBe("remove");
     });
 
@@ -229,7 +255,7 @@ describe("evaluateWorktree", () => {
           ["newestPullRequest", "could not look up its pull request: boom"],
           ["isOnFirstParentLine", "could not check for commits of its own: boom"],
           ["isAncestorOfDefaultBranch", "could not check whether it is merged: boom"],
-          ["hasLocalChanges", "could not read git status: boom"],
+          ["readLocalChanges", "could not read git status: boom"],
           ["processesUsing", "could not check for processes using it: boom"],
           ["scanTree", "could not check for recent changes: boom"],
         ] as const,
@@ -252,7 +278,7 @@ describe("evaluateWorktree", () => {
   it("stops at the first failing check, so the slow ones don't run", () => {
     const f = facts({ isAncestorOfDefaultBranch: () => false });
     evaluateWorktree(entry(), f, options);
-    expect(f.hasLocalChanges).not.toHaveBeenCalled();
+    expect(f.readLocalChanges).not.toHaveBeenCalled();
     expect(f.processesUsing).not.toHaveBeenCalled();
     expect(f.scanTree).not.toHaveBeenCalled();
   });

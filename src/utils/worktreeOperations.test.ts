@@ -11,7 +11,35 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parseLsofOutput, parseWorktreeList, scanTree } from "./worktreeOperations.js";
+import { parseLocalChanges, parseLsofOutput, parseWorktreeList, scanTree } from "./worktreeOperations.js";
+
+describe("parseLocalChanges", () => {
+  const status = (...entries: string[]) => entries.map(entry => `${entry}\0`).join("");
+
+  it("is clean with no entries", () => {
+    expect(parseLocalChanges("")).toEqual({ kind: "clean" });
+  });
+
+  it("collects paths when every entry is a tracked file deleted from the working tree", () => {
+    expect(parseLocalChanges(status(" D .envrc", " D docker/stacks/a b.yml"))).toEqual({
+      kind: "deleted-only",
+      paths: [".envrc", "docker/stacks/a b.yml"],
+    });
+  });
+
+  it.each([
+    ["a staged deletion", "D  gone.txt"],
+    ["a modification", " M file.txt"],
+    ["an untracked file", "?? new.txt"],
+    ["a staged addition", "A  added.txt"],
+  ])("is dirty with %s among the deletions", (_, entry) => {
+    expect(parseLocalChanges(status(" D .envrc", entry))).toEqual({ kind: "dirty" });
+  });
+
+  it("skips a rename's old path instead of reading it as an entry", () => {
+    expect(parseLocalChanges(status("R  new.txt", "old.txt"))).toEqual({ kind: "dirty" });
+  });
+});
 
 describe("parseWorktreeList", () => {
   it("parses main, branch, detached, locked and prunable entries", () => {
