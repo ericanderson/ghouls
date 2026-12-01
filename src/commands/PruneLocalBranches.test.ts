@@ -89,6 +89,8 @@ describe("PruneLocalBranches", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // Interactive mode needs a terminal; tests that exercise the prompt run as if stdin were one
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
 
     // Mock console methods
     consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});

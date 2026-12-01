@@ -115,7 +115,7 @@ ghouls remote --dry-run myorg/myrepo
 
 ### Interactive Mode
 
-Without `--dry-run` or `--force`, `ghouls remote` lists the branches it can delete, all selected, so you can untick any you want to keep before confirming with **Enter**. Press **Escape** to cancel instead: nothing is deleted and ghouls exits with status 0. **Ctrl+C** also deletes nothing, and exits with status 130.
+Without `--dry-run` or `--force`, `ghouls remote` lists the branches it can delete, all selected, so you can untick any you want to keep before confirming with **Enter**. Press **Escape** to cancel instead: nothing is deleted and ghouls exits with status 0. **Ctrl+C** also deletes nothing, and exits with status 130. The selection needs a terminal: when stdin is not one (a script or CI), ghouls stops with an error unless you pass `--dry-run` or `--force`.
 
 ```
 $ ghouls remote myorg/myrepo
@@ -144,7 +144,7 @@ ghouls local --dry-run myorg/myrepo
 
 ### Interactive Mode
 
-Without `--dry-run` or `--force`, `ghouls local` lists the branches it can delete, all selected, so you can untick any you want to keep before confirming with **Enter**. Press **Escape** to cancel instead: nothing is deleted and ghouls exits with status 0. **Ctrl+C** also deletes nothing, and exits with status 130.
+Without `--dry-run` or `--force`, `ghouls local` lists the branches it can delete, all selected, so you can untick any you want to keep before confirming with **Enter**. Press **Escape** to cancel instead: nothing is deleted and ghouls exits with status 0. **Ctrl+C** also deletes nothing, and exits with status 130. The selection needs a terminal: when stdin is not one (a script or CI), ghouls stops with an error unless you pass `--dry-run` or `--force`.
 
 ### Safety Features
 

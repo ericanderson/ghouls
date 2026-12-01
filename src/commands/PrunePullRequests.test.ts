@@ -67,6 +67,8 @@ describe("PrunePullRequests (remote)", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // Interactive mode needs a terminal; tests that exercise the prompt run as if stdin were one
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
     consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     setTTY(false);
 

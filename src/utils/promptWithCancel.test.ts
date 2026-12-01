@@ -171,3 +171,19 @@ describe("withCancelHandling", () => {
     expect(withCancelHandling(command)).toEqual(expect.objectContaining({ command: "test", describe: "test" }));
   });
 });
+
+describe("promptWithCancel without a terminal", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("fails with a clear message instead of a fake Ctrl+C when stdin is not a TTY", async () => {
+    Object.defineProperty(process.stdin, "isTTY", { value: undefined, configurable: true });
+    const createPromptModule = vi.spyOn(inquirer, "createPromptModule");
+
+    await expect(promptWithCancel([{ type: "checkbox", name: "x", message: "x", choices: [] }])).rejects.toThrow(
+      "Interactive selection needs a terminal",
+    );
+    expect(createPromptModule).not.toHaveBeenCalled();
+  });
+});

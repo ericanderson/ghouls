@@ -35,6 +35,14 @@ export async function promptWithCancel<A extends Answers>(
   questions: unknown,
   streams: PromptStreams = {},
 ): Promise<A> {
+  // Without a terminal inquirer can't take an answer: it waits, then reports Ctrl+C as the process
+  // exits, which would read as "interrupted by user". Say what's actually needed instead.
+  if (!streams.input && !process.stdin.isTTY) {
+    throw new Error(
+      "Interactive selection needs a terminal. Use --dry-run to preview, or --force to delete without asking.",
+    );
+  }
+
   const input = streams.input ?? process.stdin;
   const controller = new AbortController();
 
