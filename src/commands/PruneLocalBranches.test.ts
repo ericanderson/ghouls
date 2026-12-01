@@ -413,9 +413,11 @@ describe("PruneLocalBranches", () => {
       mockedGetCurrentBranch.mockReturnValue("main");
       mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
 
-      mockedFilterSafeBranches.mockReturnValue([
-        { branch: branches[0], safetyCheck: { safe: false, reason: "no merged PR" }, matchingPR: undefined },
-      ]);
+      // Use the real safety checks so this exercises the actual rule, not a mocked verdict
+      const actual = await vi.importActual<typeof import("../utils/branchSafetyChecks.js")>(
+        "../utils/branchSafetyChecks.js",
+      );
+      mockedFilterSafeBranches.mockImplementation(actual.filterSafeBranches);
 
       // Mock async generator for getPullRequests (no PRs)
       const asyncGenerator = (async function*() {})();
@@ -520,6 +522,29 @@ describe("PruneLocalBranches", () => {
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 1 merged pull requests");
       const passedPRs = mockedFilterSafeBranches.mock.calls[0][2] as Map<string, PullRequest>;
       expect([...passedPRs.keys()]).toEqual(["feature-1"]);
+    });
+
+    it("should match a reused branch name to its most recently updated merged PR", async () => {
+      const branches = [createLocalBranch("deps", "new-sha")];
+      const newerPR = createPullRequest(20, "deps", "new-sha", "merge-sha-20");
+      const olderPR = createPullRequest(10, "deps", "old-sha", "merge-sha-10");
+
+      mockedGetLocalBranches.mockReturnValue(branches);
+      mockedGetCurrentBranch.mockReturnValue("main");
+      mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+      mockedFilterSafeBranches.mockReturnValue([]);
+
+      // The API returns PRs sorted by most recently updated first
+      const asyncGenerator = (async function*() {
+        yield newerPR;
+        yield olderPR;
+      })();
+      (mockOctokitPlus.getPullRequests as any).mockImplementation(() => asyncGenerator);
+
+      await pruneLocalBranchesCommand.handler!({ dryRun: true, _: [], $0: "ghouls" });
+
+      const passedPRs = mockedFilterSafeBranches.mock.calls[0][2] as Map<string, PullRequest>;
+      expect(passedPRs.get("deps")?.number).toBe(20);
     });
 
     it("should use progress bar when TTY is available", async () => {

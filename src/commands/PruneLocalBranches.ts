@@ -265,7 +265,8 @@ class PruneLocalBranches {
 
     for await (const pr of pullRequests) {
       // Only include merged PRs (closed-but-unmerged PRs also carry a merge_commit_sha)
-      if (isPullRequestMerged(pr)) {
+      // PRs arrive most recently updated first; keep that one when a branch name was reused
+      if (isPullRequestMerged(pr) && !mergedPRs.has(pr.head.ref)) {
         mergedPRs.set(pr.head.ref, pr);
       }
     }

@@ -74,13 +74,20 @@ export function getCurrentBranch(): string {
 export function getBranchStatus(branchName: string): BranchStatus | null {
   try {
     // First check if the branch has an upstream
-    const { stdout: upstreamResult } = execaSync("git", ["rev-parse", "--abbrev-ref", `${branchName}@{upstream}`], {
-      timeout: 5000,
-      reject: false,
-    });
+    const { stdout: upstreamResult, exitCode } = execaSync(
+      "git",
+      ["rev-parse", "--abbrev-ref", `${branchName}@{upstream}`],
+      {
+        timeout: 5000,
+        reject: false,
+      },
+    );
 
-    if (!upstreamResult) {
-      // No upstream configured, assume it's safe (no unpushed commits)
+    // No upstream configured, or its remote branch is gone (e.g. auto-deleted after merge).
+    // When the upstream is gone, git exits 128 but still echoes "<branch>@{upstream}" on stdout,
+    // so check the exit code, not just the output. There is nothing to compare against; callers rely on the
+    // branch matching a merged PR's head instead.
+    if (exitCode !== 0 || !upstreamResult) {
       return { ahead: 0, behind: 0 };
     }
 
