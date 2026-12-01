@@ -6,7 +6,7 @@ The ghouls can help you.
 
 # Breaking Changes
 
-## v2.0.0
+## v1.0.0 (from 0.1.x)
 
 - **Command names have changed:**
   - `prunePullRequests` → `remote`
