@@ -146,10 +146,47 @@ describe("branchSafetyChecks", () => {
           expect(check(withReflog({ kind: "expired" }))).toEqual({ safe: true, mergedInto: "origin/main" });
         });
 
-        it("keeps one with no reflog to tell its age (reflogs off, or git failed)", () => {
+        it("keeps one whose reflog git could not read", () => {
           expect(check(withReflog({ kind: "unknown" }))).toEqual({
             safe: false,
-            reason: "no commits of its own, and no reflog to tell when it was created",
+            reason: "no commits of its own, and its reflog could not be read",
+          });
+        });
+
+        describe("with no reflog at all, by its tip commit's date", () => {
+          const gitDate = (ms: number) => {
+            // git's %(committerdate:iso), in UTC
+            const iso = new Date(ms).toISOString();
+            return `${iso.slice(0, 10)} ${iso.slice(11, 19)} +0000`;
+          };
+          const checkTip = (tipMs: number | undefined) =>
+            isBranchSafeToDelete(
+              {
+                ...createLocalBranch("leftover", "abc123"),
+                ...(tipMs === undefined ? {} : { lastCommitDate: gitDate(tipMs) }),
+              },
+              "main",
+              undefined,
+              defaults,
+              withReflog({ kind: "absent" }),
+            );
+
+          it("allows one whose tip commit is 7 or more days old", () => {
+            expect(checkTip(NOW - 7 * DAY)).toEqual({ safe: true, mergedInto: "origin/main" });
+          });
+
+          it("keeps one whose tip commit is from the last 7 days", () => {
+            expect(checkTip(NOW - 6 * DAY)).toEqual({
+              safe: false,
+              reason: "no commits of its own, no reflog, and its tip commit is from the last 7 days",
+            });
+          });
+
+          it("keeps one with no tip date either", () => {
+            expect(checkTip(undefined)).toEqual({
+              safe: false,
+              reason: "no commits of its own, and nothing tells when it was created",
+            });
           });
         });
 

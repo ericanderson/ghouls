@@ -123,12 +123,27 @@ describe("branches origin's default branch already holds, with real git", () => 
     expect(result.recent.safe).toBe(false);
   });
 
-  it("keeps a branch with no commits of its own when reflogs are off, since nothing tells its age", () => {
-    git(clone, "-c", "core.logAllRefUpdates=false", "branch", "no-reflog", "main");
+  it("with reflogs off, judges a branch with no commits of its own by its tip commit's date", () => {
+    // origin/main gets a month-old commit, then today's
+    const monthAgo = `${Math.floor(Date.now() / 1000) - 30 * 24 * 60 * 60} +0000`;
+    writeFileSync(join(upstream, "old.txt"), "old\n");
+    git(upstream, "add", "old.txt");
+    execaSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "old"], {
+      cwd: upstream,
+      env: { GIT_COMMITTER_DATE: monthAgo, GIT_AUTHOR_DATE: monthAgo },
+    });
+    commitFile(upstream, "new.txt");
+    git(upstream, "push", "-q", "origin", "main");
+    git(clone, "fetch", "-q", "origin");
+    git(clone, "-c", "core.logAllRefUpdates=false", "branch", "old-tip", "origin/main~1");
+    git(clone, "-c", "core.logAllRefUpdates=false", "branch", "recent-tip", "origin/main");
 
-    expect(verdicts(read())["no-reflog"]).toEqual({
+    const result = verdicts(read());
+
+    expect(result["old-tip"]).toEqual({ safe: true, mergedInto: "origin/main" });
+    expect(result["recent-tip"]).toEqual({
       safe: false,
-      reason: "no commits of its own, and no reflog to tell when it was created",
+      reason: "no commits of its own, no reflog, and its tip commit is from the last 7 days",
     });
   });
 

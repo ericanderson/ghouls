@@ -101,7 +101,7 @@ export function isBranchSafeToDelete(
     // name long ago doesn't count.
     const ownMergeCommit = matchingPR !== undefined && matchingPR.merge_commit_sha === branch.sha;
     if (history.firstParentLine.has(branch.sha) && !ownMergeCommit) {
-      const keepReason = checkIdle(branch.name, history);
+      const keepReason = checkIdle(branch, history);
       if (keepReason) {
         return { safe: false, reason: keepReason };
       }
@@ -115,21 +115,45 @@ export function isBranchSafeToDelete(
 /** A branch with no commits of its own may go once it has not been created or moved for this long */
 export const IDLE_BRANCH_DAYS = 7;
 
+const IDLE_BRANCH_MS = IDLE_BRANCH_DAYS * 24 * 60 * 60 * 1000;
+
+/**
+ * Parses git's `%(committerdate:iso)` ("2026-11-09 14:03:12 -0500") to milliseconds, or undefined.
+ */
+export function parseGitIsoDate(date: string | undefined): number | undefined {
+  const match = date && /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2})$/.exec(date.trim());
+  if (!match) {
+    return undefined;
+  }
+  const ms = Date.parse(`${match[1]}T${match[2]}${match[3]}:${match[4]}`);
+  return Number.isNaN(ms) ? undefined : ms;
+}
+
 /**
  * Why a branch with no commits of its own must stay, or undefined when it may go: its reflog shows no creation or move
- * in the last week (or was expired), and holds no commit that nothing else reaches. A missing reflog or one git can't
- * read keeps the branch, since it says nothing about its age.
+ * in the last week (or was expired), and holds no commit that nothing else reaches. With no reflog at all, the tip
+ * commit's date stands in: a branch just created from the current default branch has a recent tip. A reflog git
+ * can't read keeps the branch.
  */
-function checkIdle(branchName: string, history: DefaultBranchHistory): string | undefined {
+function checkIdle(branch: LocalBranch, history: DefaultBranchHistory): string | undefined {
   if (!history.reflog || history.now === undefined) {
     return "no commits of its own";
   }
-  const reflog = history.reflog(branchName);
+  const reflog = history.reflog(branch.name);
   if (reflog.kind === "unknown") {
-    return "no commits of its own, and no reflog to tell when it was created";
+    return "no commits of its own, and its reflog could not be read";
+  }
+  if (reflog.kind === "absent") {
+    const tip = parseGitIsoDate(branch.lastCommitDate);
+    if (tip === undefined) {
+      return "no commits of its own, and nothing tells when it was created";
+    }
+    if (history.now - tip < IDLE_BRANCH_MS) {
+      return `no commits of its own, no reflog, and its tip commit is from the last ${IDLE_BRANCH_DAYS} days`;
+    }
   }
   if (reflog.kind === "moved") {
-    if (history.now - reflog.at < IDLE_BRANCH_DAYS * 24 * 60 * 60 * 1000) {
+    if (history.now - reflog.at < IDLE_BRANCH_MS) {
       return `no commits of its own, created or moved in the last ${IDLE_BRANCH_DAYS} days`;
     }
     if (reflog.holdsUnreachable) {

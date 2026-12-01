@@ -189,12 +189,14 @@ export interface DefaultBranchHistory {
 /**
  * - `moved`: the newest reflog entry's time in milliseconds, and whether the reflog reaches commits that no ref does;
  * - `expired`: the reflog file exists but its entries were expired;
- * - `unknown`: no reflog file (reflogs off, or a branch created where they were off), or git failed. Says nothing
- *   about the branch's age, so the branch is kept.
+ * - `absent`: no reflog file (reflogs off, or a branch created where they were off), so the tip commit's date has to
+ *   stand in for the branch's age;
+ * - `unknown`: git failed. Says nothing about the branch's age, so the branch is kept.
  */
 export type BranchReflog =
   | { kind: "moved"; at: number; holdsUnreachable: boolean }
   | { kind: "expired" }
+  | { kind: "absent" }
   | { kind: "unknown" };
 
 /**
@@ -204,14 +206,14 @@ export function readBranchReflog(branchName: string): BranchReflog {
   const run = (args: string[], options: { input?: string } = {}) =>
     execaSync("git", args, { timeout: 30000, reject: false, ...options });
 
-  // A reflog file that exists but has no entries was expired; no file at all means reflogs are off (or were for
-  // this branch), which says nothing about its age
+  // A reflog file that exists but has no entries was expired (git leaves the empty file); no file at all means
+  // reflogs are off, or were when the branch was made
   const gitPath = run(["rev-parse", "--git-path", `logs/refs/heads/${branchName}`]);
   if (gitPath.exitCode !== 0 || !gitPath.stdout.trim()) {
     return { kind: "unknown" };
   }
   if (!existsSync(resolve(process.cwd(), gitPath.stdout.trim()))) {
-    return { kind: "unknown" };
+    return { kind: "absent" };
   }
 
   const reflog = run(["log", "--walk-reflogs", "--date=unix", "--format=%H %gd", `refs/heads/${branchName}`, "--"]);
