@@ -239,7 +239,54 @@ export function readLocalChanges(worktreePath: string): LocalChanges {
   if (exitCode !== 0) {
     throw new Error(stderr.trim() || `git status exited with ${exitCode}`);
   }
-  return parseLocalChanges(stdout);
+  const changes = parseLocalChanges(stdout);
+  if (changes.kind !== "deleted-only") {
+    return changes;
+  }
+
+  // Restoring must neither overwrite anything nor be wasted: something now sitting where a deleted file was (say an
+  // ignored folder) would be replaced, and a deleted submodule makes `git worktree remove` refuse after the restore
+  const inTheWay = changes.paths.find(path => pathExists(join(worktreePath, path)));
+  if (inTheWay !== undefined) {
+    return { kind: "dirty", reason: `deleted file ${inTheWay} has something else in its place` };
+  }
+  const submodule = findSubmodule(worktreePath, changes.paths);
+  if (submodule !== undefined) {
+    return { kind: "dirty", reason: `deleted submodule ${submodule}` };
+  }
+  return changes;
+}
+
+const pathExists = (path: string) => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The first of `paths` that HEAD records as a submodule (a gitlink, mode 160000), if any.
+ */
+function findSubmodule(worktreePath: string, paths: string[]): string | undefined {
+  const { stdout, stderr, exitCode } = execaSync("git", ["ls-tree", "-r", "-z", "HEAD"], {
+    cwd: worktreePath,
+    timeout: 30000,
+    reject: false,
+  });
+  if (exitCode !== 0) {
+    throw new Error(stderr.trim() || `git ls-tree exited with ${exitCode}`);
+  }
+  const wanted = new Set(paths);
+  for (const entry of stdout.split("\0")) {
+    // "<mode> <type> <object>\t<path>"
+    const tab = entry.indexOf("\t");
+    if (tab !== -1 && entry.startsWith("160000 ") && wanted.has(entry.slice(tab + 1))) {
+      return entry.slice(tab + 1);
+    }
+  }
+  return undefined;
 }
 
 /**

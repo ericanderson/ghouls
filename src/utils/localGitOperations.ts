@@ -1,4 +1,6 @@
 import { execaSync } from "execa";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 
 export interface LocalBranch {
   name: string;
@@ -176,26 +178,67 @@ export interface DefaultBranchHistory {
   /** The commits on the default branch's first-parent line: the ones it moved through itself */
   firstParentLine: Set<string>;
   /**
-   * When a local branch was last created or moved, in milliseconds, from its reflog; undefined when the reflog has
-   * nothing (expired, or turned off). Without this function, such branches are always kept.
+   * What a local branch's reflog says: when it was last created or moved, and whether it holds commits nothing else
+   * reaches. Without this function, branches with no commits of their own are always kept.
    */
-  lastMoved?: (branchName: string) => number | undefined;
-  /** The current time in milliseconds, to compare with `lastMoved` */
+  reflog?: (branchName: string) => BranchReflog;
+  /** The current time in milliseconds, to compare with the reflog */
   now?: number;
 }
 
 /**
- * When a local branch was last created or moved, from the newest entry of its reflog, in milliseconds. Undefined when
- * the reflog has no entry or can't be read.
+ * - `moved`: the newest reflog entry's time in milliseconds, and whether the reflog reaches commits that no ref does;
+ * - `expired`: the reflog file exists but its entries were expired;
+ * - `unknown`: no reflog file (reflogs off, or a branch created where they were off), or git failed. Says nothing
+ *   about the branch's age, so the branch is kept.
  */
-export function readBranchLastMoved(branchName: string): number | undefined {
-  const { stdout, exitCode } = execaSync(
-    "git",
-    ["reflog", "show", "--date=unix", "-n", "1", "--format=%gd", `refs/heads/${branchName}`, "--"],
-    { timeout: 5000, reject: false },
-  );
-  const seconds = exitCode === 0 ? /@\{(\d+)\}\s*$/.exec(stdout.trim())?.[1] : undefined;
-  return seconds ? Number(seconds) * 1000 : undefined;
+export type BranchReflog =
+  | { kind: "moved"; at: number; holdsUnreachable: boolean }
+  | { kind: "expired" }
+  | { kind: "unknown" };
+
+/**
+ * Reads a local branch's reflog. Any failure is `unknown`, never a guess that the branch is old.
+ */
+export function readBranchReflog(branchName: string): BranchReflog {
+  const run = (args: string[], options: { input?: string } = {}) =>
+    execaSync("git", args, { timeout: 30000, reject: false, ...options });
+
+  // A reflog file that exists but has no entries was expired; no file at all means reflogs are off (or were for
+  // this branch), which says nothing about its age
+  const gitPath = run(["rev-parse", "--git-path", `logs/refs/heads/${branchName}`]);
+  if (gitPath.exitCode !== 0 || !gitPath.stdout.trim()) {
+    return { kind: "unknown" };
+  }
+  if (!existsSync(resolve(process.cwd(), gitPath.stdout.trim()))) {
+    return { kind: "unknown" };
+  }
+
+  const reflog = run(["log", "--walk-reflogs", "--date=unix", "--format=%H %gd", `refs/heads/${branchName}`, "--"]);
+  if (reflog.exitCode !== 0) {
+    return { kind: "unknown" };
+  }
+  const entries = reflog.stdout.split("\n").map(line => line.trim()).filter(Boolean);
+  if (entries.length === 0) {
+    return { kind: "expired" };
+  }
+
+  const seconds = /@\{(\d+)\}$/.exec(entries[0])?.[1];
+  if (!seconds) {
+    return { kind: "unknown" };
+  }
+
+  // Commits the reflog reaches that nothing else does (e.g. left behind by `git branch -f`): deleting the branch
+  // deletes its reflog, the last way back to them
+  const commits = [...new Set(entries.map(entry => entry.split(" ")[0]))];
+  const unreachable = run(["rev-list", "--max-count=1", "--stdin"], {
+    input: [...commits, "--not", "--all", ""].join("\n"),
+  });
+  if (unreachable.exitCode !== 0) {
+    return { kind: "unknown" };
+  }
+
+  return { kind: "moved", at: Number(seconds) * 1000, holdsUnreachable: unreachable.stdout.trim() !== "" };
 }
 
 /**
@@ -228,7 +271,7 @@ export function readDefaultBranchHistory(defaultBranch: string): DefaultBranchHi
     ref: `origin/${defaultBranch}`,
     containedTips: lines(tips.stdout),
     firstParentLine: lines(firstParent.stdout),
-    lastMoved: readBranchLastMoved,
+    reflog: readBranchReflog,
     now: Date.now(),
   };
 }

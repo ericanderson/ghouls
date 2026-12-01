@@ -8,7 +8,7 @@ import {
   isBranchSafeToDelete,
   isPullRequestMerged,
 } from "./branchSafetyChecks.js";
-import type { LocalBranch } from "./localGitOperations.js";
+import type { BranchReflog, LocalBranch } from "./localGitOperations.js";
 import { getBranchStatus } from "./localGitOperations.js";
 
 // Mock localGitOperations
@@ -113,47 +113,69 @@ describe("branchSafetyChecks", () => {
         expect(result).toEqual({ safe: false, reason: "no commits of its own" });
       });
 
-      describe("with no commits of its own, by how long since it was created or moved", () => {
+      describe("with no commits of its own, by what its reflog says", () => {
         const DAY = 24 * 60 * 60 * 1000;
         const NOW = Date.UTC(2026, 11, 1);
-        const withReflog = (lastMoved: number | undefined) => ({
+        const withReflog = (reflog: BranchReflog) => ({
           ...history(["abc123"], ["abc123"]),
-          lastMoved: vi.fn(() => lastMoved),
+          reflog: vi.fn(() => reflog),
           now: NOW,
         });
+        const moved = (daysAgo: number, holdsUnreachable = false): BranchReflog => ({
+          kind: "moved",
+          at: NOW - daysAgo * DAY,
+          holdsUnreachable,
+        });
+        const check = (h: ReturnType<typeof withReflog>, name = "leftover", matchingPR?: PullRequest) =>
+          isBranchSafeToDelete(createLocalBranch(name, "abc123"), "main", matchingPR, defaults, h);
 
         it("keeps a branch created or moved in the last 7 days", () => {
-          const h = withReflog(NOW - 6 * DAY);
-          const result = isBranchSafeToDelete(
-            createLocalBranch("just-created", "abc123"),
-            "main",
-            undefined,
-            defaults,
-            h,
-          );
-          expect(result).toEqual({
+          const h = withReflog(moved(6));
+          expect(check(h, "just-created")).toEqual({
             safe: false,
             reason: "no commits of its own, created or moved in the last 7 days",
           });
-          expect(h.lastMoved).toHaveBeenCalledWith("just-created");
+          expect(h.reflog).toHaveBeenCalledWith("just-created");
         });
 
         it("allows one that has not moved for 7 days", () => {
-          const h = withReflog(NOW - 7 * DAY);
-          expect(isBranchSafeToDelete(createLocalBranch("leftover", "abc123"), "main", undefined, defaults, h))
-            .toEqual({ safe: true, mergedInto: "origin/main" });
+          expect(check(withReflog(moved(7)))).toEqual({ safe: true, mergedInto: "origin/main" });
         });
 
-        it("allows one whose reflog has expired", () => {
-          const h = withReflog(undefined);
-          expect(isBranchSafeToDelete(createLocalBranch("leftover", "abc123"), "main", undefined, defaults, h))
-            .toEqual({ safe: true, mergedInto: "origin/main" });
+        it("allows one whose reflog was expired", () => {
+          expect(check(withReflog({ kind: "expired" }))).toEqual({ safe: true, mergedInto: "origin/main" });
+        });
+
+        it("keeps one with no reflog to tell its age (reflogs off, or git failed)", () => {
+          expect(check(withReflog({ kind: "unknown" }))).toEqual({
+            safe: false,
+            reason: "no commits of its own, and no reflog to tell when it was created",
+          });
+        });
+
+        it("keeps an idle one whose reflog holds commits nothing else reaches", () => {
+          expect(check(withReflog(moved(30, true)))).toEqual({
+            safe: false,
+            reason: "its reflog holds commits nothing else reaches",
+          });
+        });
+
+        it("applies to a reused name too: an old merged PR with the same name doesn't skip the wait", () => {
+          const oldPR = createPullRequest("old-head", "old-merge-commit");
+          expect(check(withReflog(moved(0)), "fix-ci", oldPR)).toEqual({
+            safe: false,
+            reason: "no commits of its own, created or moved in the last 7 days",
+          });
+        });
+
+        it("skips the wait for a branch fast-forwarded to its own merged PR's merge commit", () => {
+          const ownPR = createPullRequest("feature-head", "abc123");
+          expect(check(withReflog(moved(0)), "feature", ownPR)).toEqual({ safe: true, mergedInto: "origin/main" });
         });
 
         it("still keeps an idle one checked out in a worktree", () => {
-          const h = withReflog(undefined);
           const branch = { ...createLocalBranch("leftover", "abc123"), worktreePath: "/wt" };
-          expect(isBranchSafeToDelete(branch, "main", undefined, defaults, h)).toEqual({
+          expect(isBranchSafeToDelete(branch, "main", undefined, defaults, withReflog({ kind: "expired" }))).toEqual({
             safe: false,
             reason: "checked out in worktree /wt",
           });
@@ -176,10 +198,15 @@ describe("branchSafetyChecks", () => {
           safe: true,
           mergedInto: "origin/main",
         });
-        // With a merged PR for the branch, a tip on the first-parent line (fast-forwarded to the merge) is fine too
-        expect(isBranchSafeToDelete(branch, "main", pr, defaults, history(["abc123"], ["abc123"]))).toEqual({
+        // A tip on the first-parent line is fine only when it is that PR's own merge commit (fast-forwarded to it)
+        const mergedAtTip = createPullRequest("def456", "abc123");
+        expect(isBranchSafeToDelete(branch, "main", mergedAtTip, defaults, history(["abc123"], ["abc123"]))).toEqual({
           safe: true,
           mergedInto: "origin/main",
+        });
+        expect(isBranchSafeToDelete(branch, "main", pr, defaults, history(["abc123"], ["abc123"]))).toEqual({
+          safe: false,
+          reason: "no commits of its own",
         });
       });
 

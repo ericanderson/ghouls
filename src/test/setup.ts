@@ -1,6 +1,12 @@
+import { devNull } from "node:os";
 import { expect } from "vitest";
 
 // Global test setup and utilities
+
+// Tests that run real git must not depend on the developer's own git config: a global fetch.prune=true or
+// core.logAllRefUpdates=false would change what they check. Tests pass the identity they need with -c.
+process.env.GIT_CONFIG_GLOBAL = devNull;
+process.env.GIT_CONFIG_NOSYSTEM = "1";
 
 /**
  * Helper to create a mock execa result with default values

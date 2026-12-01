@@ -94,17 +94,17 @@ export function isBranchSafeToDelete(
   }
 
   if (history?.containedTips.has(branch.sha)) {
-    // The default branch holds every commit of this branch. With no merged pull request, a tip on its first-parent
-    // line means a branch that was created from it and never got commits of its own: maybe one someone just created
-    // to start work on. Only the name would be lost (the commit stays in main), so such a branch goes once it has not
-    // moved for a week.
-    if (!matchingPR && history.firstParentLine.has(branch.sha) && !hasBeenIdle(branch.name, history)) {
-      return {
-        safe: false,
-        reason: history.lastMoved
-          ? `no commits of its own, created or moved in the last ${IDLE_BRANCH_DAYS} days`
-          : "no commits of its own",
-      };
+    // The default branch holds every commit of this branch. A tip on its first-parent line means a branch that was
+    // created from it and never got commits of its own: maybe one someone just created to start work on. Only the name
+    // would be lost (the commit stays in main), so such a branch goes once it has not moved for a week. The one
+    // exception is a branch fast-forwarded to its own merged PR's merge commit; a merged PR that merely used the same
+    // name long ago doesn't count.
+    const ownMergeCommit = matchingPR !== undefined && matchingPR.merge_commit_sha === branch.sha;
+    if (history.firstParentLine.has(branch.sha) && !ownMergeCommit) {
+      const keepReason = checkIdle(branch.name, history);
+      if (keepReason) {
+        return { safe: false, reason: keepReason };
+      }
     }
     return { safe: true, mergedInto: history.ref };
   }
@@ -116,15 +116,27 @@ export function isBranchSafeToDelete(
 export const IDLE_BRANCH_DAYS = 7;
 
 /**
- * Whether the branch's reflog shows no creation or move in the last week. A branch whose reflog has nothing (expired)
- * counts as idle. Without reflog lookups in `history`, no branch counts as idle.
+ * Why a branch with no commits of its own must stay, or undefined when it may go: its reflog shows no creation or move
+ * in the last week (or was expired), and holds no commit that nothing else reaches. A missing reflog or one git can't
+ * read keeps the branch, since it says nothing about its age.
  */
-function hasBeenIdle(branchName: string, history: DefaultBranchHistory): boolean {
-  if (!history.lastMoved || history.now === undefined) {
-    return false;
+function checkIdle(branchName: string, history: DefaultBranchHistory): string | undefined {
+  if (!history.reflog || history.now === undefined) {
+    return "no commits of its own";
   }
-  const lastMoved = history.lastMoved(branchName);
-  return lastMoved === undefined || history.now - lastMoved >= IDLE_BRANCH_DAYS * 24 * 60 * 60 * 1000;
+  const reflog = history.reflog(branchName);
+  if (reflog.kind === "unknown") {
+    return "no commits of its own, and no reflog to tell when it was created";
+  }
+  if (reflog.kind === "moved") {
+    if (history.now - reflog.at < IDLE_BRANCH_DAYS * 24 * 60 * 60 * 1000) {
+      return `no commits of its own, created or moved in the last ${IDLE_BRANCH_DAYS} days`;
+    }
+    if (reflog.holdsUnreachable) {
+      return "its reflog holds commits nothing else reaches";
+    }
+  }
+  return undefined;
 }
 
 /**

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PullRequest } from "../OctokitPlus.js";
 import { PromptCancelledError, promptWithCancel } from "../utils/promptWithCancel.js";
-import type { ProcessInfo } from "../utils/worktreeOperations.js";
+import { type ProcessInfo, removeWorktree } from "../utils/worktreeOperations.js";
 import { PruneWorktrees } from "./PruneWorktrees.js";
 
 // These tests run real git in throwaway repositories under the OS temp directory: a bare "origin" standing in for
@@ -215,6 +215,55 @@ describe("ghouls worktrees with real git", () => {
 
     expect(existsSync(path)).toBe(false);
     expect(stdout()).toContain(`💀 Removed: ${path} (deleted-only, 2 deleted files restored first)`);
+  });
+
+  it("keeps a deleted-files worktree when an ignored folder sits where a deleted file was, and restores nothing", async () => {
+    // "notes" is a tracked file; a folder of that name is ignored
+    const { path } = addWorktree("dir-in-the-way", { commit: false });
+    writeFileSync(join(path, ".gitignore"), "notes/\n");
+    writeFileSync(join(path, "notes"), "tracked\n");
+    git(path, "add", ".gitignore", "notes");
+    git(path, "commit", "-q", "-m", "track notes");
+    mergeOnGitHub(path, "dir-in-the-way", "merge");
+    // The file is replaced by an ignored folder holding the only copy of something
+    rmSync(join(path, "notes"));
+    mkdirSync(join(path, "notes"));
+    writeFileSync(join(path, "notes", "private.txt"), "only copy\n");
+    expect(git(path, "status", "--porcelain")).toBe("D notes");
+
+    await runGhouls();
+
+    expect(existsSync(join(path, "notes", "private.txt"))).toBe(true);
+    expect(stdout()).toContain(`  - ${path} (dir-in-the-way, deleted file notes has something else in its place)`);
+  });
+
+  it("keeps a worktree whose only change is a deleted submodule, and restores nothing", async () => {
+    const lib = join(root, "lib");
+    git(root, "init", "-q", "-b", "main", lib);
+    commitFile(lib, "lib.txt");
+    const { path } = addWorktree("with-submodule", { commit: false });
+    git(path, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "sub");
+    git(path, "commit", "-q", "-m", "add submodule");
+    mergeOnGitHub(path, "with-submodule", "merge");
+    rmSync(join(path, "sub"), { recursive: true, force: true });
+
+    await runGhouls();
+
+    expect(existsSync(join(path, "sub"))).toBe(false);
+    expect(stdout()).toContain(`  - ${path} (with-submodule, deleted submodule sub)`);
+  });
+
+  it("refuses to restore at removal time when the deletions are no longer the ones checked", () => {
+    const { path, head } = addWorktree("changed-deletions");
+    rmSync(join(path, "base.txt"));
+    rmSync(join(path, "changed-deletions.txt"));
+
+    // Checked when only base.txt was deleted; a second deletion appeared since
+    expect(() => removeWorktree(clone, path, head, ["base.txt"])).toThrow(
+      "its uncommitted changes changed since it was checked",
+    );
+    expect(existsSync(join(path, "base.txt"))).toBe(false);
+    expect(existsSync(path)).toBe(true);
   });
 
   it("keeps a merged worktree with a staged deletion as well as unstaged ones", async () => {
