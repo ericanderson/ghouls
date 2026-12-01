@@ -3,8 +3,10 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getEffectiveConfig } from "../config/getEffectiveConfig.js";
 import type { PullRequest } from "../OctokitPlus.js";
-import { forceDeleteBranchAtSha } from "../utils/localGitOperations.js";
+import { isBranchSafeToDelete } from "../utils/branchSafetyChecks.js";
+import { forceDeleteBranchAtSha, getLocalBranches } from "../utils/localGitOperations.js";
 import { deleteMergedBranch } from "./PruneLocalBranches.js";
 
 // These tests run real git in a throwaway repository under the OS temp directory, to check how
@@ -98,6 +100,27 @@ describe("deleting merged branches with real git", () => {
     git("worktree", "add", "-q", join(root, "other"), "feature");
 
     expect(() => forceDeleteBranchAtSha("feature", featureSha)).toThrow("Failed to delete branch feature");
+    expect(branchExists("feature")).toBe(true);
+  });
+
+  it("skips a merged branch checked out in another worktree before trying to delete it", () => {
+    git("switch", "-q", "-c", "feature");
+    const featureSha = commitFile("feature.txt", "feature\n", "feat: feature");
+    git("switch", "-q", "main");
+    git("merge", "-q", "--squash", "feature");
+    git("commit", "-q", "-m", "feat: feature (#7)");
+    const otherWorktree = join(root, "other");
+    git("worktree", "add", "-q", otherWorktree, "feature");
+
+    const branches = getLocalBranches();
+    const feature = branches.find(branch => branch.name === "feature");
+    expect(feature?.worktreePath).toBe(otherWorktree);
+    expect(branches.find(branch => branch.name === "main")).toMatchObject({ isCurrent: true, worktreePath: repo });
+
+    expect(isBranchSafeToDelete(feature!, "main", mergedPR("feature", featureSha), getEffectiveConfig())).toEqual({
+      safe: false,
+      reason: `checked out in worktree ${otherWorktree}`,
+    });
     expect(branchExists("feature")).toBe(true);
   });
 

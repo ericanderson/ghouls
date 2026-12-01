@@ -40,8 +40,10 @@ export const pruneAllCommand: CommandModule = {
     output("👻 Starting combined branch cleanup...");
 
     let remoteSuccess = false;
+    let worktreesSuccess = false;
     let localSuccess = false;
     let remoteError: Error | undefined;
+    let worktreesError: Error | undefined;
     let localError: Error | undefined;
 
     // Phase 1: Remote branch pruning
@@ -63,8 +65,28 @@ export const pruneAllCommand: CommandModule = {
       outputError(`❌ Remote cleanup failed: ${remoteError.message}`);
     }
 
-    // Phase 2: Local branch pruning (continue even if remote failed)
-    outputSection("Phase 2: Local Branch Cleanup");
+    // Phase 2: Worktree removal, before local pruning: git refuses to delete a branch checked out in a worktree,
+    // so removing merged worktrees first frees their branches for phase 3 (continue even if remote failed)
+    outputSection("Phase 2: Worktree Cleanup");
+    try {
+      // Import dynamically to avoid circular dependencies
+      const { pruneWorktreesCommand } = await import("./PruneWorktrees.js");
+      await pruneWorktreesCommand.handler!({
+        ...args,
+        repo: { owner, repo },
+      });
+      worktreesSuccess = true;
+    } catch (error) {
+      if (error instanceof PromptCancelledError) {
+        // The user backed out: stop here rather than going on to delete local branches
+        throw error;
+      }
+      worktreesError = error instanceof Error ? error : new Error(String(error));
+      outputError(`❌ Worktree cleanup failed: ${worktreesError.message}`);
+    }
+
+    // Phase 3: Local branch pruning (continue even if an earlier phase failed)
+    outputSection("Phase 3: Local Branch Cleanup");
     try {
       // Import dynamically to avoid circular dependencies
       const { pruneLocalBranchesCommand } = await import("./PruneLocalBranches.js");
@@ -84,13 +106,14 @@ export const pruneAllCommand: CommandModule = {
     // Final summary
     outputSection("Combined Cleanup Summary");
     output(`Remote cleanup: ${remoteSuccess ? "✅ Success" : "❌ Failed"}`);
+    output(`Worktree cleanup: ${worktreesSuccess ? "✅ Success" : "❌ Failed"}`);
     output(`Local cleanup: ${localSuccess ? "✅ Success" : "❌ Failed"}`);
 
-    // Exit with error code if both operations failed
-    if (!remoteSuccess && !localSuccess) {
-      outputError("❌ Both cleanup operations failed!");
+    // Exit with error code if every operation failed
+    if (!remoteSuccess && !worktreesSuccess && !localSuccess) {
+      outputError("❌ All cleanup operations failed!");
       process.exit(1);
-    } else if (!remoteSuccess || !localSuccess) {
+    } else if (!remoteSuccess || !worktreesSuccess || !localSuccess) {
       // Partial success
       outputWarning("Cleanup completed with some errors.");
       process.exit(0);
@@ -99,7 +122,7 @@ export const pruneAllCommand: CommandModule = {
     }
   },
   command: "all [--dry-run] [--force] [repo]",
-  describe: "Delete both remote and local merged branches",
+  describe: "Clean up merged remote branches, worktrees and local branches",
   builder: yargs =>
     yargs
       .env("GHOULS")

@@ -26,17 +26,17 @@ describe("localGitOperations", () => {
   describe("getLocalBranches", () => {
     it("should return local branches with correct format", () => {
       const mockOutput =
-        "main|abc123|*|2024-01-01 10:00:00 -0500\nfeature/test|def456||2024-01-02 11:00:00 -0500\ndevelop|ghi789||2024-01-03 12:00:00 -0500";
+        "main|abc123|*|2024-01-01 10:00:00 -0500|/repo\nfeature/test|def456||2024-01-02 11:00:00 -0500|/repo/.worktrees/a|b\ndevelop|ghi789||2024-01-03 12:00:00 -0500|";
       mockedExecaSync.mockReturnValue(createMockExecaResult({
         stdout: mockOutput,
-        command: "git branch -v --format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)",
+        command: "git branch -v --format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)|%(worktreepath)",
       }));
 
       const result = getLocalBranches();
 
       expect(mockedExecaSync).toHaveBeenCalledWith(
         "git",
-        ["branch", "-v", "--format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)"],
+        ["branch", "-v", "--format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)|%(worktreepath)"],
         {
           timeout: 10000,
           reject: false,
@@ -44,8 +44,21 @@ describe("localGitOperations", () => {
       );
 
       expect(result).toEqual([
-        { name: "main", sha: "abc123", isCurrent: true, lastCommitDate: "2024-01-01 10:00:00 -0500" },
-        { name: "feature/test", sha: "def456", isCurrent: false, lastCommitDate: "2024-01-02 11:00:00 -0500" },
+        {
+          name: "main",
+          sha: "abc123",
+          isCurrent: true,
+          lastCommitDate: "2024-01-01 10:00:00 -0500",
+          worktreePath: "/repo",
+        },
+        {
+          name: "feature/test",
+          sha: "def456",
+          isCurrent: false,
+          lastCommitDate: "2024-01-02 11:00:00 -0500",
+          // A "|" inside the worktree path is kept, not split
+          worktreePath: "/repo/.worktrees/a|b",
+        },
         { name: "develop", sha: "ghi789", isCurrent: false, lastCommitDate: "2024-01-03 12:00:00 -0500" },
       ]);
     });
@@ -63,10 +76,10 @@ describe("localGitOperations", () => {
 
     it("should filter out empty lines", () => {
       const mockOutput =
-        "main|abc123|*|2024-01-01 10:00:00 -0500\n\n\nfeature/test|def456||2024-01-02 11:00:00 -0500\n\n";
+        "main|abc123|*|2024-01-01 10:00:00 -0500|\n\n\nfeature/test|def456||2024-01-02 11:00:00 -0500|\n\n";
       mockedExecaSync.mockReturnValue(createMockExecaResult({
         stdout: mockOutput,
-        command: "git branch -v --format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)",
+        command: "git branch -v --format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)|%(worktreepath)",
       }));
 
       const result = getLocalBranches();
@@ -79,10 +92,10 @@ describe("localGitOperations", () => {
 
     it("should handle branches with spaces in names", () => {
       const mockOutput =
-        "feature branch|abc123||2024-01-01 10:00:00 -0500\ntest-branch|def456|*|2024-01-02 11:00:00 -0500";
+        "feature branch|abc123||2024-01-01 10:00:00 -0500|\ntest-branch|def456|*|2024-01-02 11:00:00 -0500|";
       mockedExecaSync.mockReturnValue(createMockExecaResult({
         stdout: mockOutput,
-        command: "git branch -v --format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)",
+        command: "git branch -v --format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)|%(worktreepath)",
       }));
 
       const result = getLocalBranches();
@@ -121,8 +134,8 @@ describe("localGitOperations", () => {
 
     it("should use correct timeout for git command", () => {
       mockedExecaSync.mockReturnValue(createMockExecaResult({
-        stdout: "main|abc123|*|2024-01-01 10:00:00 -0500",
-        command: "git branch -v --format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)",
+        stdout: "main|abc123|*|2024-01-01 10:00:00 -0500|",
+        command: "git branch -v --format=%(refname:short)|%(objectname)|%(HEAD)|%(committerdate:iso)|%(worktreepath)",
       }));
 
       getLocalBranches();

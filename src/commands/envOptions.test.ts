@@ -4,12 +4,14 @@ import yargs from "yargs";
 import { pruneAllCommand } from "./PruneAll.js";
 import { pruneLocalBranchesCommand } from "./PruneLocalBranches.js";
 import { prunePullRequestsCommand } from "./PrunePullRequests.js";
+import { pruneWorktreesCommand } from "./PruneWorktrees.js";
 
 // Options may come from GHOULS_-prefixed environment variables only. Without a prefix, yargs reads
 // every variable, so an unrelated FORCE=true in the environment would skip the confirmation prompt.
 const commands: Array<[string, CommandModule]> = [
   ["remote", prunePullRequestsCommand],
   ["local", pruneLocalBranchesCommand],
+  ["worktrees", pruneWorktreesCommand],
   ["all", pruneAllCommand],
 ];
 

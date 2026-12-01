@@ -40,6 +40,8 @@ $ git branch
 
 Without `--force`, you first get a list of those branches, all selected, to untick any you want to keep. Squash merges and rebase merges are handled too: those are the branches `git branch -d` refuses to delete.
 
+Ghouls also removes the git worktrees of merged branches (`ghouls worktrees`), wherever their folders are. Git refuses to delete a branch that is checked out in a worktree, so this frees those branches for `ghouls local`.
+
 # Getting started
 
 You need the [GitHub CLI](https://cli.github.com/) (`gh`), signed in with `gh auth login`. Ghouls uses its authentication, so there is nothing else to set up. If you don't have `gh` yet, see [Installing GitHub CLI](#installing-github-cli).
@@ -51,7 +53,7 @@ pnpm add -g ghouls
 Then, from inside any clone of a GitHub repository:
 
 ```bash
-ghouls all --dry-run   # see what would be cleaned up, remote and local
+ghouls all --dry-run   # see what would be cleaned up: remote branches, worktrees, local branches
 ghouls all             # pick what to delete, then delete it
 ```
 
@@ -59,11 +61,12 @@ Nothing is deleted without you confirming it, unless you pass `--force`.
 
 # What it does
 
-| Command         | Cleans up                                          |
-| --------------- | -------------------------------------------------- |
-| `ghouls local`  | Local branches whose pull requests were merged     |
-| `ghouls remote` | Branches on GitHub whose pull requests were merged |
-| `ghouls all`    | Both: remote first, then local                     |
+| Command            | Cleans up                                             |
+| ------------------ | ----------------------------------------------------- |
+| `ghouls local`     | Local branches whose pull requests were merged        |
+| `ghouls remote`    | Branches on GitHub whose pull requests were merged    |
+| `ghouls worktrees` | Local worktrees whose work was merged (branches stay) |
+| `ghouls all`       | All three: remote first, then worktrees, then local   |
 
 Every command:
 
@@ -80,7 +83,7 @@ Without `--dry-run` or `--force`, Ghouls lists the branches it can delete, all s
 
 The selection needs a terminal. When stdin is not one (a script or CI), Ghouls stops with an error unless you pass `--dry-run` or `--force`.
 
-In `ghouls all`, each phase shows its own selection. Cancelling either one stops the whole command: cancelling the remote selection means the local phase does not run, and cancelling the local selection deletes no local branches (remote branches you already confirmed stay deleted).
+In `ghouls all`, each phase shows its own selection. Cancelling any one stops the whole command: the phases after it do not run, and nothing in the cancelled phase is deleted (what you already confirmed in earlier phases stays deleted).
 
 ## What makes a branch safe to delete
 
@@ -89,12 +92,34 @@ A local branch is deleted only if all of these hold. Otherwise it is skipped, an
 - **Its pull request was merged.** Closed-but-unmerged pull requests don't count.
 - **It still points at the pull request's head.** If you committed to the branch after the pull request was merged, it is kept (`SHA mismatch with PR head`).
 - **It has no unpushed commits.**
-- **It is not the current branch.**
+- **It is not the current branch, and no other worktree has it checked out.** Git won't delete a branch that a worktree is using, so Ghouls skips it and names the worktree.
 - **It is not protected.** By default `main`, `master`, `develop`, `dev`, `staging`, `production`, `prod`, release branches and hotfix branches are protected, and you can change the list (see [Configuration](#configuration)).
 
 Ghouls deletes with `git branch -d` first. Git refuses squash- and rebase-merged branches whose remote branch is gone, because their commits never land on the base branch. For those, Ghouls force-deletes (`git branch -D`), but only if the branch still points at the merged pull request's head, and never a branch checked out in a worktree. The output marks these as `squash/rebase-merged`.
 
 `ghouls remote` deletes a branch on GitHub only if its pull request was merged and the branch is not protected.
+
+## What makes a worktree safe to remove
+
+`ghouls worktrees` looks at the worktrees git knows about for the current repository (`git worktree list`), not at folder names, so it finds them wherever they are. It never touches the main worktree and never deletes a branch: `ghouls local` does that afterwards, and `ghouls all` runs the two in that order.
+
+It first runs `git fetch origin`, with `--dry-run` too, so the checks compare against the default branch as it is now. If the fetch fails, it stops without removing anything.
+
+A worktree is removed only if all of these hold. Otherwise it is kept, and the output says which check failed first.
+
+- **It is not locked** (`git worktree lock`).
+- **Ghouls is not running inside it** (`current directory`).
+- **It has commits of its own.** A worktree whose HEAD is on the default branch's first-parent line, such as one just created from `main`, looks merged but may be one an agent has just started in, so it is kept (`no commits of its own`).
+- **It is merged.** Either its HEAD is an ancestor of `origin/<default branch>`, or its branch's newest pull request was merged and that pull request's head is exactly the worktree's HEAD. The second case covers squash and rebase merges; if you committed after the merge, the worktree is kept (`commits added after the PR merged`). A detached HEAD can only count as merged the first way.
+- **It is clean.** `git status --porcelain` is empty, untracked files included. Ignored files don't count.
+- **No process is using it.** No process has its working directory inside it, according to `lsof`. Without root, `lsof` sees only your own processes, which covers your shells, terminals and agents. If `lsof` can't run, the worktrees that reach this check are kept.
+- **It is idle.** Nothing in it changed in the last 96 hours. Folders named `.git`, `node_modules` or `target` are not looked at, at any depth, and symlinks are not followed.
+
+Ghouls removes worktrees with plain `git worktree remove`, never `git worktree remove --force`, so git still refuses one that is dirty, has untracked files or is locked. Ignored files, such as `node_modules/` and `target/`, are removed with the worktree. Right before removing, Ghouls checks that the worktree's HEAD has not moved since the checks ran. The `--force` flag of Ghouls only skips the selection.
+
+Entries whose folder is already gone are listed as stale and cleared with `git worktree prune`. In the selection, they are a single item.
+
+The [configuration](#configuration) does not apply to worktrees: removing a worktree never deletes its branch.
 
 ## More example output
 
@@ -113,6 +138,32 @@ Summary:
   Would delete: 3 remote branches
 ```
 
+`ghouls worktrees --force`:
+
+```
+$ ghouls worktrees --force
+Found 2 worktrees that can be safely removed.
+Keeping 4 worktrees:
+  - /Users/me/src/myrepo (main, main worktree)
+  - /Users/me/src/myrepo/.claude/worktrees/search (feat/search, PR #231, not merged, PR is open)
+  - /Users/me/src/myrepo/.worktrees/parser (experiment/parser, no commits of its own)
+  - /Users/me/src/myrepo/.worktrees/login (fix/login, PR #220, in use by zsh (pid 4242))
+Found 1 stale worktree entry whose folder is gone:
+  - /private/tmp/old-fix (fix/old)
+
+Removing 2 worktrees:
+  💀 Removed: /Users/me/src/myrepo/.claude/worktrees/dark-mode (feat/dark-mode, PR #212)
+  💀 Removed: /Users/me/src/myrepo__worktrees/bump-deps (chore/bump-deps, PR #227)
+
+Pruning 1 stale worktree entry:
+  💀 Pruned: /private/tmp/old-fix (fix/old, folder already gone)
+
+Summary:
+  👻 Successfully removed: 2 worktrees
+  Pruned: 1 stale worktree entry
+  Kept: 4
+```
+
 `ghouls all --force`:
 
 ```
@@ -129,7 +180,19 @@ Deleting 2 remote branches:
 Summary:
   👻 Successfully deleted: 2 remote branches
 
-=== Phase 2: Local Branch Cleanup ===
+=== Phase 2: Worktree Cleanup ===
+Found 1 worktree that can be safely removed.
+Keeping 1 worktree:
+  - /Users/me/src/myrepo (main, main worktree)
+
+Removing 1 worktree:
+  💀 Removed: /Users/me/src/myrepo/.worktrees/bug-123 (fix/bug-123, PR #102)
+
+Summary:
+  👻 Successfully removed: 1 worktree
+  Kept: 1
+
+=== Phase 3: Local Branch Cleanup ===
 Found 2 local branches that can be safely deleted.
 Skipping 1 unsafe branch:
   - main (current branch)
@@ -144,11 +207,12 @@ Summary:
 
 === Combined Cleanup Summary ===
 Remote cleanup: ✅ Success
+Worktree cleanup: ✅ Success
 Local cleanup: ✅ Success
 👻 All cleanup operations completed successfully!
 ```
 
-If one phase of `ghouls all` hits errors, the other phase still runs.
+If one phase of `ghouls all` hits errors, the other phases still run.
 
 With `--verbose`, the output starts with the scanning detail:
 
@@ -180,7 +244,7 @@ Summary:
 
 # Configuration
 
-Configuration is optional. It changes which branches are protected from deletion, and the same rules apply to `ghouls remote`, `ghouls local` and `ghouls all`.
+Configuration is optional. It changes which branches are protected from deletion, and the same rules apply to `ghouls remote`, `ghouls local` and `ghouls all`. `ghouls worktrees` deletes no branches, so it does not use it.
 
 ## Configuration File Locations
 

@@ -89,6 +89,36 @@ describe("branchSafetyChecks", () => {
       });
     });
 
+    describe("worktree checks", () => {
+      it("should not allow deleting a merged branch checked out in another worktree", () => {
+        const branch = { ...createLocalBranch("feature-branch", "abc123"), worktreePath: "/repo/.worktrees/feature" };
+        mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
+
+        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"), defaults);
+
+        expect(result).toEqual({
+          safe: false,
+          reason: "checked out in worktree /repo/.worktrees/feature",
+        });
+      });
+
+      it("should report the current branch as current, not as a worktree", () => {
+        const branch = { ...createLocalBranch("feature-branch", "abc123", true), worktreePath: "/repo" };
+
+        const result = isBranchSafeToDelete(branch, "feature-branch", undefined, defaults);
+
+        expect(result).toEqual({ safe: false, reason: "current branch" });
+      });
+
+      it("should report a protected branch as protected, even when another worktree has it checked out", () => {
+        const branch = { ...createLocalBranch("main", "abc123"), worktreePath: "/repo" };
+
+        const result = isBranchSafeToDelete(branch, "feature-branch", undefined, defaults);
+
+        expect(result).toEqual({ safe: false, reason: "protected branch" });
+      });
+    });
+
     describe("protected branch checks", () => {
       const protectedBranches = ["main", "master", "develop", "dev", "staging", "production", "prod"];
 
