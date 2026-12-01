@@ -1,6 +1,7 @@
 import { execaSync } from "execa";
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
+import type { TreeFinding } from "./worktreeSafetyChecks.js";
 
 /**
  * One entry of `git worktree list --porcelain`.
@@ -36,7 +37,12 @@ export interface ProcessInfo {
 /** Folder names the idle scan never looks into, at any depth */
 const IDLE_SCAN_SKIPPED_NAMES = new Set([".git", "node_modules", "target"]);
 
-const toRealPath = (path: string) => (existsSync(path) ? realpathSync(path) : path);
+/**
+ * The path with symlinks resolved and, on a case-insensitive file system such as macOS's, in the letter case on disk:
+ * lsof reports that case, so a path typed in another case must not slip past the "in use" check.
+ * `realpathSync.native` does this; the JavaScript `realpathSync` keeps the typed case.
+ */
+export const toRealPath = (path: string) => (existsSync(path) ? realpathSync.native(path) : path);
 
 /**
  * Parses `git worktree list --porcelain -z`: NUL-terminated fields, with an empty field between entries.
@@ -208,25 +214,64 @@ export function hasLocalChanges(worktreePath: string): boolean {
 }
 
 /**
- * Finds a file or folder in `root` modified after `sinceMs`, returning its path relative to `root`, or undefined
- * when there is none. Stops at the first one found. Folders named `.git`, `node_modules` or `target` are skipped at
- * any depth, and symlinks are not followed.
+ * Whether the worktree's HEAD reflog reaches a commit that no ref and no worktree's HEAD reaches (`--all`), for
+ * example a commit made on a detached HEAD and then left behind by a checkout. Removing the worktree deletes that
+ * reflog, and with it the only way back to the commit.
  */
-export function findChangeSince(root: string, sinceMs: number): string | undefined {
+export function hasCommitsOnlyInHeadHistory(worktreePath: string): boolean {
+  const reflog = execaSync("git", ["log", "--walk-reflogs", "--format=%H", "HEAD"], {
+    cwd: worktreePath,
+    timeout: 30000,
+    reject: false,
+  });
+  if (reflog.exitCode !== 0) {
+    throw new Error(reflog.stderr.trim() || `git log --walk-reflogs exited with ${reflog.exitCode}`);
+  }
+
+  const commits = [...new Set(reflog.stdout.split("\n").map(line => line.trim()).filter(Boolean))];
+  if (commits.length === 0) {
+    return false;
+  }
+
+  // Through stdin, so a long reflog can't overflow the command line; --stdin takes --not and --all too
+  const unreachable = execaSync("git", ["rev-list", "--max-count=1", "--stdin"], {
+    cwd: worktreePath,
+    input: [...commits, "--not", "--all", ""].join("\n"),
+    timeout: 60000,
+    reject: false,
+  });
+  if (unreachable.exitCode !== 0) {
+    throw new Error(unreachable.stderr.trim() || `git rev-list exited with ${unreachable.exitCode}`);
+  }
+  return unreachable.stdout.trim() !== "";
+}
+
+/**
+ * Walks `root` and returns the first thing that stops its removal, with its path relative to `root`:
+ * - `changed`: a file or folder modified after `sinceMs`;
+ * - `repository`: a `.git` file or folder below the top, that is another repository, worktree or submodule, which
+ *   `git worktree remove` would delete with it.
+ * Undefined when there is neither. Folders named `node_modules` or `target` are skipped at any depth, and symlinks
+ * are not followed.
+ */
+export function scanTree(root: string, sinceMs: number): TreeFinding | undefined {
   if (lstatSync(root).mtimeMs > sinceMs) {
-    return ".";
+    return { kind: "changed", path: "." };
   }
 
   const pending = [root];
   while (pending.length > 0) {
     const dir = pending.pop()!;
     for (const dirent of readdirSync(dir, { withFileTypes: true })) {
+      if (dirent.name === ".git" && dir !== root) {
+        return { kind: "repository", path: relative(root, dir) };
+      }
       if (IDLE_SCAN_SKIPPED_NAMES.has(dirent.name)) {
         continue;
       }
       const fullPath = join(dir, dirent.name);
       if (lstatSync(fullPath).mtimeMs > sinceMs) {
-        return relative(root, fullPath);
+        return { kind: "changed", path: relative(root, fullPath) };
       }
       // A symlink to a folder is not a directory here, so it is never followed
       if (dirent.isDirectory()) {

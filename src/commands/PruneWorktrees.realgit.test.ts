@@ -361,7 +361,7 @@ describe("ghouls worktrees with real git", () => {
     expect(existsSync(path)).toBe(true);
   });
 
-  it("reports git's refusal when a worktree changed after it was checked", async () => {
+  it("checks again after the prompt, and keeps a worktree that changed while it was open", async () => {
     const { path } = addWorktree("changed");
     mergeOnGitHub(path, "changed", "merge");
     vi.mocked(promptWithCancel).mockImplementation(async (questions: any) => {
@@ -373,12 +373,13 @@ describe("ghouls worktrees with real git", () => {
     await runGhouls({ force: false });
 
     expect(existsSync(join(path, "new-work.txt"))).toBe(true);
-    expect(stderr()).toContain(`Error removing ${path}:`);
-    expect(stderr()).toContain("contains modified or untracked files");
-    expect(stdout()).toContain("Failed to remove: 1 worktree (see errors above)");
+    expect(stdout()).toContain(
+      `  Keeping ${path} (changed, uncommitted changes): changed while the selection was open`,
+    );
+    expect(stdout()).toContain("Kept: 2");
   });
 
-  it("refuses to remove a worktree whose HEAD moved after it was checked", async () => {
+  it("keeps a worktree whose HEAD moved while the prompt was open", async () => {
     const { path } = addWorktree("moved");
     mergeOnGitHub(path, "moved", "merge");
     vi.mocked(promptWithCancel).mockImplementation(async (questions: any) => {
@@ -389,7 +390,90 @@ describe("ghouls worktrees with real git", () => {
     await runGhouls({ force: false });
 
     expect(existsSync(path)).toBe(true);
-    expect(stderr()).toContain("HEAD moved to");
+    expect(stdout()).toContain(`  Keeping ${path} (moved, not merged): changed while the selection was open`);
+  });
+
+  it("keeps a worktree that a process started using while the prompt was open", async () => {
+    const { path } = addWorktree("entered");
+    mergeOnGitHub(path, "entered", "merge");
+    const processes: ProcessInfo[] = [];
+    vi.mocked(promptWithCancel).mockImplementation(async (questions: any) => {
+      processes.push({ pid: 77, command: "zsh", cwd: path });
+      return { selected: questions[0].choices.map((choice: any) => choice.value) };
+    });
+
+    await runGhouls({ force: false, processes });
+
+    expect(existsSync(path)).toBe(true);
+    expect(stdout()).toContain(`  Keeping ${path} (entered, in use by zsh (pid 77)): changed while the selection was open`);
+  });
+
+  it("keeps a merged worktree that holds a dirty worktree in an ignored folder, and so the dirty one too", async () => {
+    const outer = addWorktree("outer", { commit: false });
+    writeFileSync(join(outer.path, ".gitignore"), ".claude/\n");
+    git(outer.path, "add", ".gitignore");
+    git(outer.path, "commit", "-q", "-m", "ignore .claude");
+    mergeOnGitHub(outer.path, "outer", "merge");
+
+    const innerPath = join(outer.path, ".claude", "worktrees", "inner");
+    git(clone, "worktree", "add", "-q", "-b", "inner", innerPath, defaultBranch);
+    writeFileSync(join(innerPath, "wip.txt"), "unsaved work\n");
+    // The outer worktree's own status stays clean: the nested one sits in an ignored folder
+    expect(git(outer.path, "status", "--porcelain")).toBe("");
+
+    await runGhouls();
+
+    expect(existsSync(join(innerPath, "wip.txt"))).toBe(true);
+    expect(existsSync(outer.path)).toBe(true);
+    expect(stdout()).toContain(`  - ${outer.path} (outer, contains worktree ${innerPath})`);
+  });
+
+  it("keeps a merged worktree with another clone in an ignored folder", async () => {
+    const { path } = addWorktree("holds-clone", { commit: false });
+    writeFileSync(join(path, ".gitignore"), "vendor/\n");
+    git(path, "add", ".gitignore");
+    git(path, "commit", "-q", "-m", "ignore vendor");
+    mergeOnGitHub(path, "holds-clone", "merge");
+    git(root, "clone", "-q", origin, join(path, "vendor", "lib"));
+
+    await runGhouls();
+
+    expect(existsSync(join(path, "vendor", "lib"))).toBe(true);
+    expect(stdout()).toContain(`  - ${path} (holds-clone, contains a git repository (${join("vendor", "lib")}))`);
+  });
+
+  it("keeps a detached worktree whose HEAD history holds a commit nothing else reaches", async () => {
+    const { path, head } = addWorktree("detached-work");
+    mergeOnGitHub(path, "detached-work", "merge");
+    git(path, "switch", "-q", "--detach");
+    const orphan = commitFile(path, "detached-only.txt");
+    // Back to the merged commit: the work commit is now reachable only from this worktree's reflog
+    git(path, "switch", "-q", "--detach", head);
+
+    await runGhouls();
+
+    expect(existsSync(path)).toBe(true);
+    expect(git(clone, "cat-file", "-t", orphan)).toBe("commit");
+    expect(stdout()).toContain(`  - ${path} (detached, commits only in its HEAD history (detached HEAD))`);
+  });
+
+  it("finds a process in a worktree whose path was typed in another letter case", async () => {
+    addWorktree("first");
+    const typed = join(root, "WORKTREES", "typed-case");
+    // Only meaningful on a case-insensitive file system, such as macOS's default
+    if (!existsSync(join(root, "WORKTREES"))) {
+      return;
+    }
+    git(clone, "worktree", "add", "-q", "-b", "typed-case", typed, defaultBranch);
+    commitFile(typed, "typed.txt");
+    mergeOnGitHub(typed, "typed-case", "merge");
+    const onDisk = join(root, "worktrees", "typed-case");
+
+    // lsof reports the case on disk
+    await runGhouls({ processes: [{ pid: 88, command: "sleep", cwd: onDisk }] });
+
+    expect(existsSync(onDisk)).toBe(true);
+    expect(stdout()).toContain("in use by sleep (pid 88)");
   });
 
   it("says so when there are no worktrees besides the main one", async () => {

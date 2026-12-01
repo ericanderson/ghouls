@@ -35,11 +35,12 @@ const facts = (overrides: Partial<WorktreeFacts> = {}): WorktreeFacts => ({
   newestPullRequest: vi.fn(() => undefined),
   hasLocalChanges: vi.fn(() => false),
   processesUsing: vi.fn(() => []),
-  findChangeSince: vi.fn(() => undefined),
+  hasCommitsOnlyInHeadHistory: vi.fn(() => false),
+  scanTree: vi.fn(() => undefined),
   ...overrides,
 });
 
-const options = { now: NOW, currentDirectory: "/repo" };
+const options = { now: NOW, currentDirectory: "/repo", worktreeRealPaths: ["/repo", "/repo/.worktrees/feature"] };
 
 describe("evaluateWorktree", () => {
   describe("removes", () => {
@@ -177,9 +178,45 @@ describe("evaluateWorktree", () => {
     });
 
     it(`a worktree changed in the last ${IDLE_HOURS}h, naming the file`, () => {
-      const findChangeSince = vi.fn(() => "src/index.ts");
-      expect(keepReason(entry(), facts({ findChangeSince }))).toBe(`changed in the last ${IDLE_HOURS}h (src/index.ts)`);
-      expect(findChangeSince).toHaveBeenCalledWith("/repo/.worktrees/feature", NOW - IDLE_HOURS * 60 * 60 * 1000);
+      const scanTree = vi.fn(() => ({ kind: "changed" as const, path: "src/index.ts" }));
+      expect(keepReason(entry(), facts({ scanTree }))).toBe(`changed in the last ${IDLE_HOURS}h (src/index.ts)`);
+      expect(scanTree).toHaveBeenCalledWith("/repo/.worktrees/feature", NOW - IDLE_HOURS * 60 * 60 * 1000);
+    });
+
+    it("a worktree with another git repository inside it", () => {
+      const scanTree = vi.fn(() => ({ kind: "repository" as const, path: "vendor/lib" }));
+      expect(keepReason(entry(), facts({ scanTree }))).toBe("contains a git repository (vendor/lib)");
+    });
+
+    it("a worktree with another listed worktree inside it, before any other lookup", () => {
+      const f = facts();
+      const nestedOptions = {
+        ...options,
+        worktreeRealPaths: [...options.worktreeRealPaths, "/repo/.worktrees/feature/.claude/worktrees/inner"],
+      };
+      expect(keepReason(entry(), f, nestedOptions)).toBe(
+        "contains worktree /repo/.worktrees/feature/.claude/worktrees/inner",
+      );
+      expect(f.isAncestorOfDefaultBranch).not.toHaveBeenCalled();
+    });
+
+    it("a worktree next to one whose path only shares a prefix is not treated as nesting", () => {
+      const siblingOptions = { ...options, worktreeRealPaths: [...options.worktreeRealPaths, "/repo/.worktrees/feature2"] };
+      expect(evaluateWorktree(entry(), facts(), siblingOptions).action).toBe("remove");
+    });
+
+    it("a detached worktree whose HEAD history holds commits nothing else reaches", () => {
+      const hasCommitsOnlyInHeadHistory = vi.fn(() => true);
+      expect(keepReason(entry({ branch: undefined, detached: true }), facts({ hasCommitsOnlyInHeadHistory }))).toBe(
+        "commits only in its HEAD history (detached HEAD)",
+      );
+      expect(hasCommitsOnlyInHeadHistory).toHaveBeenCalledWith("/repo/.worktrees/feature");
+    });
+
+    it("does not ask about HEAD history for a worktree on a branch", () => {
+      const hasCommitsOnlyInHeadHistory = vi.fn(() => true);
+      expect(evaluateWorktree(entry(), facts({ hasCommitsOnlyInHeadHistory }), options).action).toBe("remove");
+      expect(hasCommitsOnlyInHeadHistory).not.toHaveBeenCalled();
     });
 
     describe("when a check cannot run", () => {
@@ -194,10 +231,16 @@ describe("evaluateWorktree", () => {
           ["isAncestorOfDefaultBranch", "could not check whether it is merged: boom"],
           ["hasLocalChanges", "could not read git status: boom"],
           ["processesUsing", "could not check for processes using it: boom"],
-          ["findChangeSince", "could not check for recent changes: boom"],
+          ["scanTree", "could not check for recent changes: boom"],
         ] as const,
       )("%s", (fact, reason) => {
         expect(keepReason(entry(), facts({ [fact]: fail }))).toBe(reason);
+      });
+
+      it("hasCommitsOnlyInHeadHistory", () => {
+        expect(
+          keepReason(entry({ branch: undefined, detached: true }), facts({ hasCommitsOnlyInHeadHistory: fail })),
+        ).toBe("could not check its HEAD history: boom");
       });
     });
   });
@@ -211,7 +254,7 @@ describe("evaluateWorktree", () => {
     evaluateWorktree(entry(), f, options);
     expect(f.hasLocalChanges).not.toHaveBeenCalled();
     expect(f.processesUsing).not.toHaveBeenCalled();
-    expect(f.findChangeSince).not.toHaveBeenCalled();
+    expect(f.scanTree).not.toHaveBeenCalled();
   });
 });
 

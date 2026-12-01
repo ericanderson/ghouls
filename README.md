@@ -109,13 +109,15 @@ A worktree is removed only if all of these hold. Otherwise it is kept, and the o
 
 - **It is not locked** (`git worktree lock`).
 - **Ghouls is not running inside it** (`current directory`).
+- **No other worktree is inside it** (`contains worktree …`). Removing a worktree deletes its ignored folders too, so a worktree nested in, say, an ignored `.claude/worktrees/` would go with it.
 - **It has commits of its own.** A worktree whose HEAD is on the default branch's first-parent line, such as one just created from `main`, looks merged but may be one an agent has just started in, so it is kept (`no commits of its own`).
 - **It is merged.** Either its HEAD is an ancestor of `origin/<default branch>`, or its branch's newest pull request was merged and that pull request's head is exactly the worktree's HEAD. The second case covers squash and rebase merges; if you committed after the merge, the worktree is kept (`commits added after the PR merged`). A detached HEAD can only count as merged the first way.
+- **A detached HEAD left no work behind.** If its HEAD history (reflog) reaches a commit that no branch, tag or other worktree does, such as one made on the detached HEAD before checking out something else, it is kept: removing the worktree deletes that history.
 - **It is clean.** `git status --porcelain` is empty, untracked files included. Ignored files don't count.
 - **No process is using it.** No process has its working directory inside it, according to `lsof`. Without root, `lsof` sees only your own processes, which covers your shells, terminals and agents. If `lsof` can't run, the worktrees that reach this check are kept.
-- **It is idle.** Nothing in it changed in the last 96 hours. Folders named `.git`, `node_modules` or `target` are not looked at, at any depth, and symlinks are not followed.
+- **It is idle, and holds no other repository.** Nothing in it changed in the last 96 hours, and no folder inside it has its own `.git` (another clone, worktree or submodule). Folders named `node_modules` or `target` are not looked at, at any depth, and symlinks are not followed.
 
-Ghouls removes worktrees with plain `git worktree remove`, never `git worktree remove --force`, so git still refuses one that is dirty, has untracked files or is locked. Ignored files, such as `node_modules/` and `target/`, are removed with the worktree. Right before removing, Ghouls checks that the worktree's HEAD has not moved since the checks ran. The `--force` flag of Ghouls only skips the selection.
+Ghouls removes worktrees with plain `git worktree remove`, never `git worktree remove --force`, so git still refuses one that is dirty, has untracked files or is locked. Ignored files, such as `node_modules/` and `target/`, are removed with the worktree. After you confirm the selection, Ghouls runs every check again on the worktrees you picked, since the selection may have stayed open a while, and keeps any that no longer pass. Right before removing each one, it checks that its HEAD has not moved. The `--force` flag of Ghouls only skips the selection.
 
 Entries whose folder is already gone are listed as stale and cleared with `git worktree prune`. In the selection, they are a single item.
 
