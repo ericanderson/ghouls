@@ -5,6 +5,7 @@ import type { OctokitPlus, PullRequest } from "../OctokitPlus.js";
 import { InvalidConfigError, loadConfig } from "../utils/configLoader.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
+import { PromptCancelledError } from "../utils/promptWithCancel.js";
 import { prunePullRequestsCommand } from "./PrunePullRequests.js";
 
 vi.mock("../../src/utils/createOctokitPlus.js");
@@ -84,6 +85,8 @@ describe("PrunePullRequests (remote)", () => {
     // No configuration files by default
     mockedLoadConfig.mockReturnValue({});
     mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+    // promptWithCancel builds its prompt with createPromptModule; route it to the mocked inquirer.prompt
+    (mockedInquirer.createPromptModule as any).mockReturnValue(mockedInquirer.prompt);
   });
 
   afterEach(() => {
@@ -242,6 +245,51 @@ describe("PrunePullRequests (remote)", () => {
       await run();
 
       expect(deletedRefs()).toEqual(["feature-1"]);
+    });
+  });
+
+  describe("interactive mode", () => {
+    beforeEach(() => {
+      remoteShas.set("feature-9", "sha-9");
+      givenPullRequests([createPullRequest(9, "feature-9", "sha-9")]);
+    });
+
+    it("deletes the branches the user keeps selected", async () => {
+      mockedInquirer.prompt.mockResolvedValueOnce({ selected: ["heads/feature-9"] });
+
+      await run({ force: false });
+
+      expect(mockOctokitPlus.deleteReference).toHaveBeenCalledTimes(1);
+    });
+
+    it("deletes nothing and reports the cancel when the user presses Escape", async () => {
+      // A prompt that only ends when promptWithCancel aborts it, as inquirer does on Escape
+      (mockedInquirer.createPromptModule as any).mockImplementation((options: any) => () =>
+        new Promise((_resolve, reject) => {
+          options.signal.addEventListener(
+            "abort",
+            () => reject(Object.assign(new Error("Prompt was aborted"), { name: "AbortPromptError" })),
+          );
+          process.stdin.emit("keypress", "\x1b", { name: "escape" });
+        })
+      );
+
+      await expect(run({ force: false })).rejects.toEqual(
+        expect.objectContaining({ name: "PromptCancelledError", reason: "escape" }),
+      );
+
+      expect(mockOctokitPlus.deleteReference).not.toHaveBeenCalled();
+      expect(process.stdin.listenerCount("keypress")).toBe(0);
+    });
+
+    it("deletes nothing on Ctrl+C", async () => {
+      mockedInquirer.prompt.mockRejectedValueOnce(
+        Object.assign(new Error("User force closed the prompt with SIGINT"), { name: "ExitPromptError" }),
+      );
+
+      await expect(run({ force: false })).rejects.toBeInstanceOf(PromptCancelledError);
+
+      expect(mockOctokitPlus.deleteReference).not.toHaveBeenCalled();
     });
   });
 });

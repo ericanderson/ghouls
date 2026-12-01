@@ -13,6 +13,7 @@ import {
   isGitRepository,
 } from "../utils/localGitOperations.js";
 import type { LocalBranch } from "../utils/localGitOperations.js";
+import { PromptCancelledError } from "../utils/promptWithCancel.js";
 import { pruneLocalBranchesCommand } from "./PruneLocalBranches.js";
 
 // Mock all dependencies
@@ -105,6 +106,8 @@ describe("PruneLocalBranches", () => {
       }
       return {};
     });
+    // promptWithCancel builds its prompt with createPromptModule; route it to the mocked inquirer.prompt
+    (mockedInquirer.createPromptModule as any).mockReturnValue(mockedInquirer.prompt);
 
     // Mock process.stderr.isTTY
     Object.defineProperty(process.stderr, "isTTY", {
@@ -682,6 +685,56 @@ describe("PruneLocalBranches", () => {
 
       expect(mockedDeleteLocalBranch).not.toHaveBeenCalled();
       expect(consoleLogSpy).toHaveBeenCalledWith("  - release/2024/q1 (protected branch)");
+    });
+  });
+
+  describe("cancelling the selection", () => {
+    beforeEach(() => {
+      const branches = [createLocalBranch("feature-1", "abc123")];
+      const pr1 = createPullRequest(1, "feature-1", "abc123", "merge-sha-1");
+
+      mockedGetLocalBranches.mockReturnValue(branches);
+      mockedGetCurrentBranch.mockReturnValue("main");
+      mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+      mockedFilterSafeBranches.mockReturnValue([
+        { branch: branches[0], safetyCheck: { safe: true }, matchingPR: pr1 },
+      ]);
+      (mockOctokitPlus.getPullRequests as any).mockImplementation(() =>
+        (async function*() {
+          yield pr1;
+        })()
+      );
+    });
+
+    it("deletes nothing and reports the cancel when the user presses Escape", async () => {
+      // A prompt that only ends when promptWithCancel aborts it, as inquirer does on Escape
+      (mockedInquirer.createPromptModule as any).mockImplementation((options: any) => () =>
+        new Promise((_resolve, reject) => {
+          options.signal.addEventListener(
+            "abort",
+            () => reject(Object.assign(new Error("Prompt was aborted"), { name: "AbortPromptError" })),
+          );
+          process.stdin.emit("keypress", "\x1b", { name: "escape" });
+        })
+      );
+
+      await expect(pruneLocalBranchesCommand.handler!({ dryRun: false, _: [], $0: "ghouls" })).rejects.toEqual(
+        expect.objectContaining({ name: "PromptCancelledError", reason: "escape" }),
+      );
+
+      expect(mockedDeleteLocalBranch).not.toHaveBeenCalled();
+      expect(process.stdin.listenerCount("keypress")).toBe(0);
+    });
+
+    it("deletes nothing on Ctrl+C", async () => {
+      mockedInquirer.prompt.mockRejectedValueOnce(
+        Object.assign(new Error("User force closed the prompt with SIGINT"), { name: "ExitPromptError" }),
+      );
+
+      await expect(pruneLocalBranchesCommand.handler!({ dryRun: false, _: [], $0: "ghouls" })).rejects
+        .toBeInstanceOf(PromptCancelledError);
+
+      expect(mockedDeleteLocalBranch).not.toHaveBeenCalled();
     });
   });
 });
