@@ -1,8 +1,10 @@
 import inquirer from "inquirer";
 import ProgressBar from "progress";
 import type { CommandModule } from "yargs";
+import { type EffectiveConfig, getEffectiveConfig } from "../config/getEffectiveConfig.js";
 import { OctokitPlus, PullRequest } from "../OctokitPlus.js";
 import { getProtectedBranchReason, isPullRequestMerged } from "../utils/branchSafetyChecks.js";
+import { loadConfig } from "../utils/configLoader.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import { ownerAndRepoMatch } from "../utils/ownerAndRepoMatch.js";
@@ -102,8 +104,14 @@ class PrunePullRequest {
   public async perform() {
     console.log("\nScanning for remote branches that can be safely deleted...");
 
+    // Load configuration first: an invalid config file stops the run before anything else happens.
+    // The default branch is always protected, whatever the configuration says.
+    const config = loadConfig();
+    const defaultBranch = await this.octokitPlus.getDefaultBranch(this.owner, this.repo);
+    const effectiveConfig = getEffectiveConfig(config, defaultBranch);
+
     // First collect all branches that can be deleted
-    const branchesToDelete = await this.collectDeletableBranches();
+    const branchesToDelete = await this.collectDeletableBranches(effectiveConfig);
 
     if (branchesToDelete.length === 0) {
       console.log("\nNo branches found that can be safely deleted.");
@@ -212,7 +220,7 @@ class PrunePullRequest {
     }
   }
 
-  private async collectDeletableBranches(): Promise<BranchToDelete[]> {
+  private async collectDeletableBranches(effectiveConfig: EffectiveConfig): Promise<BranchToDelete[]> {
     const branchesToDelete: BranchToDelete[] = [];
 
     const pullRequests = this.octokitPlus.getPullRequests({
@@ -230,8 +238,9 @@ class PrunePullRequest {
         continue;
       }
 
-      // Never delete main/develop/release/hotfix etc., even if they were the head of a merged PR
-      if (getProtectedBranchReason(pr.head.ref)) {
+      // Never delete protected branches (default branch, main, master and configured patterns),
+      // even if they were the head of a merged PR
+      if (getProtectedBranchReason(pr.head.ref, effectiveConfig)) {
         continue;
       }
 

@@ -129,6 +129,28 @@ export function deleteLocalBranch(branchName: string, force: boolean = false): v
 }
 
 /**
+ * Returns the top-level directory of the current working tree, or null when not inside a git repository.
+ * Asks git rather than looking for a `.git` directory, which is a file in linked worktrees and submodules.
+ * Throws if git fails for any other reason, so a repository's configuration is never silently skipped.
+ */
+export function getRepositoryRoot(): string | null {
+  const { stdout, stderr, exitCode } = execaSync("git", ["rev-parse", "--show-toplevel"], {
+    timeout: 5000,
+    reject: false,
+  });
+
+  if (exitCode === 0 && stdout.trim()) {
+    return stdout.trim();
+  }
+
+  if (stderr.includes("not a git repository")) {
+    return null;
+  }
+
+  throw new Error(`Failed to determine the git repository root: ${stderr.trim() || `git exited with ${exitCode}`}`);
+}
+
+/**
  * Checks if we're in a git repository
  */
 export function isGitRepository(): boolean {

@@ -85,6 +85,18 @@ export class OctokitPlus {
     });
   }
 
+  /**
+   * The repository's default branch, which is always protected from deletion.
+   * Throws rather than guessing if GitHub does not report one.
+   */
+  public async getDefaultBranch(owner: string, repo: string): Promise<string> {
+    const { data } = await this.octokit.rest.repos.get({ owner, repo });
+    if (!data.default_branch) {
+      throw new Error(`GitHub did not report a default branch for ${owner}/${repo}`);
+    }
+    return data.default_branch;
+  }
+
   public async *getPullRequests(opts: Parameters<typeof this.octokit.rest.pulls.list>[0]) {
     for await (
       const { data: pullRequests } of this.octokit.paginate.iterator(

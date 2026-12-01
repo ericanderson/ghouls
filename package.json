@@ -29,14 +29,15 @@
   "dependencies": {
     "@octokit/rest": "^22.0.1",
     "execa": "^10.2.1",
-    "find-up": "^8.0.0",
     "inquirer": "^14.3.1",
+    "micromatch": "^4.0.8",
     "progress": "^2.0.3",
     "source-map-support": "^0.5.21",
     "yargs": "^18.2.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/micromatch": "^4.0.10",
     "@types/node": "^24.19.4",
     "@types/progress": "^2.0.7",
     "@types/source-map-support": "^0.5.10",

@@ -2,12 +2,17 @@ import inquirer from "inquirer";
 import ProgressBar from "progress";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OctokitPlus, PullRequest } from "../OctokitPlus.js";
+import { InvalidConfigError, loadConfig } from "../utils/configLoader.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import { prunePullRequestsCommand } from "./PrunePullRequests.js";
 
 vi.mock("../../src/utils/createOctokitPlus.js");
 vi.mock("../../src/utils/getGitRemote.js");
+vi.mock("../../src/utils/configLoader.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../utils/configLoader.js")>()),
+  loadConfig: vi.fn(),
+}));
 vi.mock("progress");
 vi.mock("inquirer");
 
@@ -15,6 +20,7 @@ const mockedCreateOctokitPlus = vi.mocked(createOctokitPlus);
 const mockedGetGitRemote = vi.mocked(getGitRemote);
 const mockedProgressBar = vi.mocked(ProgressBar);
 const mockedInquirer = vi.mocked(inquirer);
+const mockedLoadConfig = vi.mocked(loadConfig);
 
 const repo = { name: "repo", owner: { login: "owner" }, fork: false };
 
@@ -71,9 +77,12 @@ describe("PrunePullRequests (remote)", () => {
         return sha ? { ref: `refs/heads/${head.ref}`, object: { sha } } : undefined;
       }),
       deleteReference: vi.fn(async () => {}),
+      getDefaultBranch: vi.fn(async () => "main"),
     } as any;
 
     mockedCreateOctokitPlus.mockReturnValue(mockOctokitPlus);
+    // No configuration files by default
+    mockedLoadConfig.mockReturnValue({});
     mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
   });
 
@@ -103,7 +112,15 @@ describe("PrunePullRequests (remote)", () => {
     expect(consoleLogSpy).toHaveBeenCalledWith("\nNo branches found that can be safely deleted.");
   });
 
-  it.each(["develop", "main", "release/1.0", "hotfix/urgent"])(
+  it.each([
+    "develop",
+    "main",
+    "release/1.0",
+    "release/2024/q1",
+    "release-1.0/patch",
+    "hotfix/urgent",
+    "hotfix/v1/urgent",
+  ])(
     "never deletes protected branch %s even when it was the head of a merged PR",
     async headRef => {
       remoteShas.set(headRef, "sha-3");
@@ -159,5 +176,72 @@ describe("PrunePullRequests (remote)", () => {
     expect(mockedInquirer.prompt).not.toHaveBeenCalled();
     expect(mockOctokitPlus.deleteReference).not.toHaveBeenCalled();
     expect(consoleLogSpy).toHaveBeenCalledWith("[DRY RUN] Would delete: heads/feature-8 (PR #8)");
+  });
+
+  describe("configuration", () => {
+    const givenMergedBranches = (names: string[]) => {
+      names.forEach(name => remoteShas.set(name, `sha-${name}`));
+      givenPullRequests(names.map((name, i) => createPullRequest(i + 1, name, `sha-${name}`)));
+    };
+
+    const deletedRefs = () => (mockOctokitPlus.deleteReference as any).mock.calls.map(([head]: any) => head.ref);
+
+    it("stops before touching any branch when a config file is invalid", async () => {
+      mockedLoadConfig.mockImplementation(() => {
+        throw new InvalidConfigError([]);
+      });
+      givenMergedBranches(["feature-1"]);
+
+      await expect(run()).rejects.toThrow(InvalidConfigError);
+
+      expect(mockOctokitPlus.getPullRequests).not.toHaveBeenCalled();
+      expect(mockOctokitPlus.deleteReference).not.toHaveBeenCalled();
+    });
+
+    it("stops when the default branch cannot be determined", async () => {
+      (mockOctokitPlus.getDefaultBranch as any).mockRejectedValueOnce(new Error("HTTP 500"));
+      givenMergedBranches(["feature-1"]);
+
+      await expect(run()).rejects.toThrow("HTTP 500");
+
+      expect(mockOctokitPlus.deleteReference).not.toHaveBeenCalled();
+    });
+
+    it("fetches the default branch once per run", async () => {
+      givenMergedBranches(["feature-1", "feature-2"]);
+
+      await run();
+
+      expect(mockOctokitPlus.getDefaultBranch).toHaveBeenCalledTimes(1);
+      expect(mockOctokitPlus.getDefaultBranch).toHaveBeenCalledWith("owner", "repo");
+    });
+
+    it("applies configured patterns", async () => {
+      mockedLoadConfig.mockReturnValue({ protectedBranches: ["$GHOULS_DEFAULT", "keep/**"] });
+      givenMergedBranches(["keep/me/please", "develop", "feature-1"]);
+
+      await run();
+
+      expect(deletedRefs()).toEqual(["feature-1"]);
+    });
+
+    it("lets a list without $GHOULS_DEFAULT replace the other defaults", async () => {
+      mockedLoadConfig.mockReturnValue({ protectedBranches: ["keep-*"] });
+      givenMergedBranches(["keep-this", "develop"]);
+
+      await run();
+
+      expect(deletedRefs()).toEqual(["develop"]);
+    });
+
+    it("never deletes the default branch, main or master, even when the config protects nothing", async () => {
+      mockedLoadConfig.mockReturnValue({ protectedBranches: [] });
+      (mockOctokitPlus.getDefaultBranch as any).mockResolvedValueOnce("trunk");
+      givenMergedBranches(["trunk", "main", "master", "Master", "feature-1"]);
+
+      await run();
+
+      expect(deletedRefs()).toEqual(["feature-1"]);
+    });
   });
 });

@@ -1,8 +1,10 @@
 import inquirer from "inquirer";
 import ProgressBar from "progress";
 import type { CommandModule } from "yargs";
+import { getEffectiveConfig } from "../config/getEffectiveConfig.js";
 import { OctokitPlus, PullRequest } from "../OctokitPlus.js";
 import { filterSafeBranches, isPullRequestMerged } from "../utils/branchSafetyChecks.js";
+import { loadConfig } from "../utils/configLoader.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import { deleteLocalBranch, getCurrentBranch, getLocalBranches, isGitRepository } from "../utils/localGitOperations.js";
@@ -102,6 +104,9 @@ class PruneLocalBranches {
   public async perform() {
     console.log(`\nScanning for local branches that can be safely deleted...`);
 
+    // Load configuration first: an invalid config file stops the run before anything else happens
+    const config = loadConfig();
+
     // Get all local branches
     const localBranches = getLocalBranches();
     const currentBranch = getCurrentBranch();
@@ -118,8 +123,17 @@ class PruneLocalBranches {
     const mergedPRs = await this.getMergedPRsMap();
     console.log(`Found ${mergedPRs.size} merged pull requests`);
 
+    // The default branch is always protected, whatever the configuration says
+    const defaultBranch = await this.octokitPlus.getDefaultBranch(this.owner, this.repo);
+    const effectiveConfig = getEffectiveConfig(config, defaultBranch);
+
     // Filter branches for safety
-    const branchAnalysis = filterSafeBranches(localBranches, currentBranch, mergedPRs);
+    const branchAnalysis = filterSafeBranches(
+      localBranches,
+      currentBranch,
+      mergedPRs,
+      effectiveConfig,
+    );
     const safeBranches = branchAnalysis.filter(analysis => analysis.safetyCheck.safe);
     const unsafeBranches = branchAnalysis.filter(analysis => !analysis.safetyCheck.safe);
 
@@ -199,7 +213,9 @@ class PruneLocalBranches {
       const prInfo = matchingPR ? `#${matchingPR.number}` : "no PR";
 
       if (bar) {
-        bar.update(deletedCount + errorCount, { branch: `${branch.name} (${prInfo})` });
+        bar.update(deletedCount + errorCount, {
+          branch: `${branch.name} (${prInfo})`,
+        });
       }
 
       try {
