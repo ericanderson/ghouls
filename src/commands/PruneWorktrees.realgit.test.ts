@@ -199,6 +199,55 @@ describe("ghouls worktrees with real git", () => {
     expect(stdout()).toContain(`  - ${path} (dirty, uncommitted changes)`);
   });
 
+  it("restores deleted tracked files and removes a merged worktree whose only changes they are", async () => {
+    const { path } = addWorktree("deleted-only");
+    mkdirSync(join(path, "sub dir"));
+    commitFile(path, "sub dir/also.txt");
+    mergeOnGitHub(path, "deleted-only", "merge");
+    rmSync(join(path, "base.txt"));
+    rmSync(join(path, "sub dir"), { recursive: true });
+    // git itself refuses this worktree
+    expect(
+      execaSync("git", ["worktree", "remove", path], { cwd: clone, reject: false }).stderr,
+    ).toContain("contains modified or untracked files");
+
+    await runGhouls();
+
+    expect(existsSync(path)).toBe(false);
+    expect(stdout()).toContain(`💀 Removed: ${path} (deleted-only, 2 deleted files restored first)`);
+  });
+
+  it("keeps a merged worktree with a staged deletion as well as unstaged ones", async () => {
+    const { path } = addWorktree("staged-delete");
+    mergeOnGitHub(path, "staged-delete", "merge");
+    rmSync(join(path, "base.txt"));
+    git(path, "rm", "-q", "staged-delete.txt");
+
+    await runGhouls();
+
+    expect(existsSync(path)).toBe(true);
+    expect(stdout()).toContain(`  - ${path} (staged-delete, uncommitted changes)`);
+  });
+
+  it("keeps a deleted-files worktree that got an untracked file while the prompt was open, deleting nothing", async () => {
+    const { path } = addWorktree("deleted-then-new");
+    mergeOnGitHub(path, "deleted-then-new", "merge");
+    rmSync(join(path, "base.txt"));
+    vi.mocked(promptWithCancel).mockImplementation(async (questions: any) => {
+      writeFileSync(join(path, "new-work.txt"), "new\n");
+      return { selected: questions[0].choices.map((choice: any) => choice.value) };
+    });
+
+    await runGhouls({ force: false });
+
+    expect(existsSync(join(path, "new-work.txt"))).toBe(true);
+    // Nothing was restored either: the deletion is left as the user made it
+    expect(existsSync(join(path, "base.txt"))).toBe(false);
+    expect(stdout()).toContain(
+      `  Keeping ${path} (deleted-then-new, uncommitted changes): changed while the selection was open`,
+    );
+  });
+
   it("keeps a merged worktree that is locked", async () => {
     const { path } = addWorktree("locked");
     mergeOnGitHub(path, "locked", "merge");
@@ -404,7 +453,9 @@ describe("ghouls worktrees with real git", () => {
     await runGhouls({ force: false, processes });
 
     expect(existsSync(path)).toBe(true);
-    expect(stdout()).toContain(`  Keeping ${path} (entered, in use by zsh (pid 77)): changed while the selection was open`);
+    expect(stdout()).toContain(
+      `  Keeping ${path} (entered, in use by zsh (pid 77)): changed while the selection was open`,
+    );
   });
 
   it("keeps a merged worktree that holds a dirty worktree in an ignored folder, and so the dirty one too", async () => {

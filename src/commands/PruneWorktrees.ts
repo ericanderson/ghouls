@@ -17,12 +17,12 @@ import {
   fetchOrigin,
   getFirstParentCommits,
   hasCommitsOnlyInHeadHistory,
-  hasLocalChanges,
   isAncestor,
   listProcessWorkingDirectories,
   listWorktrees,
   type ProcessInfo,
   pruneWorktrees,
+  readLocalChanges,
   removeWorktree,
   resolveCommit,
   scanTree,
@@ -57,6 +57,16 @@ function describeWorktree(entry: WorktreeEntry, pr?: PullRequest, reason?: strin
     details.push(reason);
   }
   return `${entry.path} (${details.join(", ")})`;
+}
+
+/**
+ * "3 deleted files restored first", for a worktree whose only changes are deleted tracked files.
+ */
+function describeRestore(restore: string[] | undefined): string | undefined {
+  if (!restore || restore.length === 0) {
+    return undefined;
+  }
+  return `${restore.length} deleted file${restore.length === 1 ? "" : "s"} restored first`;
 }
 
 /**
@@ -105,7 +115,7 @@ function createWorktreeFacts(
       return firstParentCommits.has(sha);
     },
     newestPullRequest: branch => newestPullRequests.get(branch),
-    hasLocalChanges,
+    readLocalChanges,
     hasCommitsOnlyInHeadHistory,
     processesUsing: worktreeRealPath => {
       if (!processes) {
@@ -205,7 +215,7 @@ export const pruneWorktreesCommand: CommandModule = {
       }),
 };
 
-type Selection = { kind: "remove"; entry: WorktreeEntry; pr?: PullRequest } | { kind: "prune" };
+type Selection = { kind: "remove"; entry: WorktreeEntry; pr?: PullRequest; restore?: string[] } | { kind: "prune" };
 
 export class PruneWorktrees {
   private readonly cwd: string;
@@ -263,7 +273,7 @@ export class PruneWorktrees {
     const facts = createWorktreeFacts(this.cwd, defaultRef, newestPullRequests, this.listProcesses);
     const options = this.checkOptions(worktrees);
 
-    const removable: Array<{ entry: WorktreeEntry; pr?: PullRequest }> = [];
+    const removable: Array<{ entry: WorktreeEntry; pr?: PullRequest; restore?: string[] }> = [];
     const stale: WorktreeEntry[] = [];
     const kept: Array<{ entry: WorktreeEntry; verdict: Extract<WorktreeVerdict, { action: "keep" }> }> = [];
 
@@ -271,7 +281,7 @@ export class PruneWorktrees {
       verboseOutput(`Checking ${entry.path}...`);
       const verdict = evaluateWorktree(entry, facts, options);
       if (verdict.action === "remove") {
-        removable.push({ entry, pr: verdict.pr });
+        removable.push({ entry, pr: verdict.pr, restore: verdict.restore });
       } else if (verdict.action === "prune") {
         stale.push(entry);
       } else {
@@ -305,14 +315,14 @@ export class PruneWorktrees {
     }
 
     let selections: Selection[] = [
-      ...removable.map(({ entry, pr }): Selection => ({ kind: "remove", entry, pr })),
+      ...removable.map(({ entry, pr, restore }): Selection => ({ kind: "remove", entry, pr, restore })),
       ...(stale.length > 0 ? [{ kind: "prune" } as const] : []),
     ];
 
     if (!this.force && !this.dryRun) {
       const choices = selections.map(selection => ({
         name: selection.kind === "remove"
-          ? describeWorktree(selection.entry, selection.pr)
+          ? describeWorktree(selection.entry, selection.pr, describeRestore(selection.restore))
           : `Prune ${countStaleEntries(stale.length)} (folder already gone)`,
         value: selection,
         checked: true,
@@ -392,7 +402,7 @@ export class PruneWorktrees {
    * Runs every check again on the selected worktrees and returns the ones still safe to remove, reporting the rest.
    */
   private recheck(
-    toRemove: Array<{ kind: "remove"; entry: WorktreeEntry; pr?: PullRequest }>,
+    toRemove: Array<{ kind: "remove"; entry: WorktreeEntry; pr?: PullRequest; restore?: string[] }>,
     defaultRef: string,
     newestPullRequests: Map<string, PullRequest>,
     results: { keptOnRecheck: number },
@@ -401,14 +411,15 @@ export class PruneWorktrees {
     const facts = createWorktreeFacts(this.cwd, defaultRef, newestPullRequests, this.listProcesses);
     const options = this.checkOptions(worktrees);
 
-    return toRemove.filter(selection => {
+    return toRemove.flatMap(selection => {
       const current = worktrees.find(entry => entry.realPath === selection.entry.realPath);
       const verdict = current
         ? evaluateWorktree(current, facts, options)
         : { action: "keep" as const, reason: "no longer listed by git" };
 
       if (verdict.action === "remove" && current?.head === selection.entry.head) {
-        return true;
+        // The files to restore are the ones deleted now, which the removal checks once more
+        return [{ ...selection, restore: verdict.restore }];
       }
 
       const reason = verdict.action === "keep"
@@ -420,12 +431,12 @@ export class PruneWorktrees {
         `  Keeping ${describeWorktree(selection.entry, selection.pr, reason)}: changed while the selection was open`,
       );
       results.keptOnRecheck++;
-      return false;
+      return [];
     });
   }
 
   private removeAll(
-    toRemove: Array<{ entry: WorktreeEntry; pr?: PullRequest }>,
+    toRemove: Array<{ entry: WorktreeEntry; pr?: PullRequest; restore?: string[] }>,
     results: { removed: number; failed: number },
   ) {
     // The progress bar is verbose-only detail, and needs a TTY (see `ghouls local`)
@@ -448,8 +459,8 @@ export class PruneWorktrees {
       }
     };
 
-    for (const { entry, pr } of toRemove) {
-      const label = describeWorktree(entry, pr);
+    for (const { entry, pr, restore } of toRemove) {
+      const label = describeWorktree(entry, pr, describeRestore(restore));
       bar?.update((results.removed + results.failed) / toRemove.length, { worktree: entry.path });
 
       if (this.dryRun) {
@@ -459,7 +470,7 @@ export class PruneWorktrees {
       }
 
       try {
-        removeWorktree(this.cwd, entry.path, entry.head!);
+        removeWorktree(this.cwd, entry.path, entry.head!, restore);
         report(`💀 Removed: ${label}`);
         results.removed++;
       } catch (error) {
