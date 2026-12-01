@@ -442,7 +442,8 @@ describe("PruneLocalBranches", () => {
         { branch: branches[0], safetyCheck: { safe: true }, matchingPR: pr1 },
       ]);
 
-      mockedDeleteLocalBranch.mockImplementation(() => {
+      // Once only: since vitest 4, restoreAllMocks no longer resets vi.fn implementations between tests
+      mockedDeleteLocalBranch.mockImplementationOnce(() => {
         throw new Error("Git deletion failed");
       });
 
