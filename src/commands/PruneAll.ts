@@ -91,7 +91,7 @@ export const pruneAllCommand: CommandModule = {
   describe: "Delete both remote and local merged branches",
   builder: yargs =>
     yargs
-      .env()
+      .env("GHOULS")
       .option("dry-run", {
         type: "boolean",
         description: "Perform a dry run (show what would be deleted)",

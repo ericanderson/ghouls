@@ -42,7 +42,7 @@ export const prunePullRequestsCommand: CommandModule = {
   describe: "Delete merged remote branches from pull requests",
   builder: yargs =>
     yargs
-      .env()
+      .env("GHOULS")
       .option("dry-run", {
         type: "boolean",
         description: "Perform a dry run (show what would be deleted)",
