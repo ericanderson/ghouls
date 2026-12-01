@@ -1,0 +1,22 @@
+name: PR title
+
+# semantic-release decides the next version from Conventional Commit types (feat: minor, fix: patch,
+# feat!: major). With squash merges the PR title becomes the commit message, so check it before merge.
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - edited
+      - synchronize
+
+jobs:
+  conventional-title:
+    name: Conventional Commit title
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
