@@ -152,7 +152,7 @@ export const pruneWorktreesCommand: CommandModule = {
 
     await new PruneWorktrees(createOctokitPlus(), Boolean(args.dryRun), Boolean(args.force), owner, repo).perform();
   },
-  command: "worktrees [--dry-run] [--force] [repo]",
+  command: "worktrees [repo]",
   describe: "Remove local worktrees whose branches were merged",
   builder: yargs =>
     yargs
@@ -416,7 +416,9 @@ export class PruneWorktrees {
         : verdict.action === "prune"
         ? "folder is gone"
         : "HEAD moved";
-      output(`  Keeping ${describeWorktree(selection.entry, selection.pr, reason)}: changed while the selection was open`);
+      output(
+        `  Keeping ${describeWorktree(selection.entry, selection.pr, reason)}: changed while the selection was open`,
+      );
       results.keptOnRecheck++;
       return false;
     });

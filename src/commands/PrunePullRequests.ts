@@ -51,7 +51,7 @@ export const prunePullRequestsCommand: CommandModule = {
 
     await prunePullRequest.perform();
   },
-  command: "remote [--dry-run] [--force] [repo]",
+  command: "remote [repo]",
   describe: "Delete merged remote branches from pull requests",
   builder: yargs =>
     yargs

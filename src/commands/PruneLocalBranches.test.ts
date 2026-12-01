@@ -143,7 +143,7 @@ describe("PruneLocalBranches", () => {
 
   describe("command configuration", () => {
     it("should have correct command definition", () => {
-      expect(pruneLocalBranchesCommand.command).toBe("local [--dry-run] [--force] [repo]");
+      expect(pruneLocalBranchesCommand.command).toBe("local [repo]");
       expect(pruneLocalBranchesCommand.describe).toBe("Delete merged local branches from pull requests");
     });
 

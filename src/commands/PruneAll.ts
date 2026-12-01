@@ -121,7 +121,7 @@ export const pruneAllCommand: CommandModule = {
       output("👻 All cleanup operations completed successfully!");
     }
   },
-  command: "all [--dry-run] [--force] [repo]",
+  command: "all [repo]",
   describe: "Clean up merged remote branches, worktrees and local branches",
   builder: yargs =>
     yargs
