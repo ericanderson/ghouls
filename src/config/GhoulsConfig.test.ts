@@ -79,5 +79,19 @@ describe("GhoulsConfig type compatibility", () => {
       const result = GhoulsConfig.safeParse(config);
       expect(result.success).toBe(false);
     });
+
+    it("should accept the exact $GHOULS_DEFAULT placeholder", () => {
+      const result = GhoulsConfig.safeParse({ protectedBranches: ["$GHOULS_DEFAULT", "keep/**"] });
+      expect(result.success).toBe(true);
+    });
+
+    it.each(["$GHOULS_DEFAULTS", "GHOULS_DEFAULT", "${GHOULS_DEFAULT}", "$ghouls_default", "$DEFAULT"])(
+      "should reject the mistyped placeholder %s instead of silently dropping the defaults",
+      entry => {
+        const result = GhoulsConfig.safeParse({ protectedBranches: [entry, "keep/**"] });
+        expect(result.success).toBe(false);
+        expect(result.error?.issues[0]?.message).toContain("mistyped placeholder");
+      },
+    );
   });
 });

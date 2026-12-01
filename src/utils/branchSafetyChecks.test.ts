@@ -384,6 +384,15 @@ describe("branchSafetyChecks", () => {
     });
 
     it.each([
+      ["fix(urgent)", "Fix(Urgent)"],
+      ["a{b,c}", "A{b,c}"],
+      ["keep+(x)", "KEEP+(x)"],
+    ])("matches the exact name %s case-insensitively (%s)", (pattern, name) => {
+      const config = { protectedBranches: [pattern], alwaysProtectedBranches: [] };
+      expect(getProtectedBranchReason(name, config)).toBe("protected branch");
+    });
+
+    it.each([
       "release/v1.0.0",
       "release/2024/q1",
       "release-1.0",

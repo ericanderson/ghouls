@@ -339,6 +339,8 @@ The `$GHOULS_DEFAULT` placeholder gets expanded to include all default protected
 
 This approach is similar to Turborepo's `$TURBO_DEFAULT$` syntax and allows you to extend rather than replace the defaults.
 
+The placeholder must be spelled exactly `$GHOULS_DEFAULT`. An entry that starts with `$` or contains `GHOULS_DEFAULT` in any other form (for example `$GHOULS_DEFAULTS` or `${GHOULS_DEFAULT}`) is a configuration error. Otherwise a typo would quietly replace the defaults instead of extending them.
+
 ### Benefits of Using `$GHOULS_DEFAULT`
 
 - **Future-proof**: Automatically includes new default protections added in future Ghouls versions

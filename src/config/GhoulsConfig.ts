@@ -5,9 +5,18 @@ import { z } from "zod/v4";
  * Strict: an unknown or misspelled key is an error, not something to silently ignore.
  */
 
+const PLACEHOLDER = "$GHOULS_DEFAULT";
+
 export const GhoulsConfig = z.object({
   protectedBranches: z.array(
-    z.string().min(1, "Branch name cannot be empty"),
+    z.string()
+      .min(1, "Branch name cannot be empty")
+      // A mistyped placeholder ("$GHOULS_DEFAULTS", "GHOULS_DEFAULT", "${GHOULS_DEFAULT}") would otherwise be
+      // taken as a literal pattern, and the list would silently replace the defaults instead of extending them.
+      .refine(
+        entry => entry === PLACEHOLDER || !(entry.startsWith("$") || entry.toUpperCase().includes("GHOULS_DEFAULT")),
+        { message: `Looks like a mistyped placeholder; did you mean "${PLACEHOLDER}"?` },
+      ),
   ).optional(),
 }).strict();
 

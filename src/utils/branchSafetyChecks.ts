@@ -19,7 +19,12 @@ export function getProtectedBranchReason(branchName: string, config: EffectiveCo
     return "protected branch";
   }
 
-  // Configured (or default) names and glob patterns, case-insensitive
+  // Configured (or default) names and glob patterns, case-insensitive. Exact names are compared
+  // directly too: micromatch only matches a name containing glob characters (e.g. "fix(urgent)")
+  // literally when the case matches exactly.
+  if (config.protectedBranches.some(pattern => pattern.toLowerCase() === branchLower)) {
+    return "protected branch";
+  }
   if (micromatch.isMatch(branchName, config.protectedBranches, { nocase: true, dot: true })) {
     return "protected branch";
   }
