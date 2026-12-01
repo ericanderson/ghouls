@@ -6,6 +6,7 @@ import {
   getBranchStatus,
   getCurrentBranch,
   getLocalBranches,
+  getRepositoryRoot,
   isGitRepository,
 } from "./localGitOperations.js";
 
@@ -489,6 +490,40 @@ describe("localGitOperations", () => {
       isGitRepository();
 
       expectGitTimeout(mockedExecaSync, 5000);
+    });
+  });
+
+  describe("getRepositoryRoot", () => {
+    it("asks git for the top-level directory, which also works in linked worktrees and submodules", () => {
+      mockedExecaSync.mockReturnValue(createMockExecaResult({
+        stdout: "/work/repo/.claude/worktrees/feature\n",
+      }));
+
+      expect(getRepositoryRoot()).toBe("/work/repo/.claude/worktrees/feature");
+      expect(mockedExecaSync).toHaveBeenCalledWith("git", ["rev-parse", "--show-toplevel"], {
+        timeout: 5000,
+        reject: false,
+      });
+    });
+
+    it("returns null outside a git repository", () => {
+      mockedExecaSync.mockReturnValue(createMockExecaResult({
+        exitCode: 128,
+        failed: true,
+        stderr: "fatal: not a git repository (or any of the parent directories): .git",
+      }));
+
+      expect(getRepositoryRoot()).toBeNull();
+    });
+
+    it("throws when git fails for another reason, rather than skipping the repository's configuration", () => {
+      mockedExecaSync.mockReturnValue(createMockExecaResult({
+        exitCode: 128,
+        failed: true,
+        stderr: "fatal: detected dubious ownership in repository at '/work/repo'",
+      }));
+
+      expect(() => getRepositoryRoot()).toThrow("Failed to determine the git repository root: fatal: detected dubious");
     });
   });
 });

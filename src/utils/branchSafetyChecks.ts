@@ -1,3 +1,5 @@
+import micromatch from "micromatch";
+import type { EffectiveConfig } from "../config/getEffectiveConfig.js";
 import { PullRequest } from "../OctokitPlus.js";
 import { getBranchStatus, LocalBranch } from "./localGitOperations.js";
 
@@ -6,27 +8,20 @@ export interface SafetyCheckResult {
   reason?: string;
 }
 
-const PROTECTED_BRANCHES = ["main", "master", "develop", "dev", "staging", "production", "prod"];
-
-const RELEASE_PATTERNS = [
-  /^release\//, // release/v1.0.0, release/1.0, etc.
-  /^release-/, // release-1.0, release-v1.0.0, etc.
-  /^hotfix\//, // hotfix/urgent-fix, hotfix/v1.0.1, etc.
-];
-
 /**
  * Returns why a branch name must never be deleted, or undefined if the name itself is not protected.
- * Shared by local and remote pruning.
+ * Shared by local and remote pruning, so both apply the same effective configuration.
  */
-export function getProtectedBranchReason(branchName: string): string | undefined {
+export function getProtectedBranchReason(branchName: string, config: EffectiveConfig): string | undefined {
+  // main, master and the repository's default branch, whatever the configuration says
   const branchLower = branchName.toLowerCase();
-
-  if (PROTECTED_BRANCHES.includes(branchLower)) {
+  if (config.alwaysProtectedBranches.some(name => name.toLowerCase() === branchLower)) {
     return "protected branch";
   }
 
-  if (RELEASE_PATTERNS.some(pattern => pattern.test(branchLower))) {
-    return "release/hotfix branch";
+  // Configured (or default) names and glob patterns, case-insensitive
+  if (micromatch.isMatch(branchName, config.protectedBranches, { nocase: true, dot: true })) {
+    return "protected branch";
   }
 
   return undefined;
@@ -46,7 +41,8 @@ export function isPullRequestMerged(pr: PullRequest): boolean {
 export function isBranchSafeToDelete(
   branch: LocalBranch,
   currentBranch: string,
-  matchingPR?: PullRequest,
+  matchingPR: PullRequest | undefined,
+  config: EffectiveConfig,
 ): SafetyCheckResult {
   // Never delete the current branch
   if (branch.isCurrent || branch.name === currentBranch) {
@@ -56,8 +52,8 @@ export function isBranchSafeToDelete(
     };
   }
 
-  // Never delete main/master/develop or release/hotfix branches
-  const protectedReason = getProtectedBranchReason(branch.name);
+  // Never delete protected branches (minimum set plus configured names and patterns)
+  const protectedReason = getProtectedBranchReason(branch.name, config);
   if (protectedReason) {
     return {
       safe: false,
@@ -88,7 +84,6 @@ export function isBranchSafeToDelete(
     };
   }
 
-  // Check for unpushed commits
   const branchStatus = getBranchStatus(branch.name);
   if (!branchStatus) {
     return {
@@ -113,11 +108,12 @@ export function isBranchSafeToDelete(
 export function filterSafeBranches(
   branches: LocalBranch[],
   currentBranch: string,
-  mergedPRs: Map<string, PullRequest> = new Map(),
+  mergedPRs: Map<string, PullRequest>,
+  config: EffectiveConfig,
 ): Array<{ branch: LocalBranch; safetyCheck: SafetyCheckResult; matchingPR?: PullRequest }> {
   return branches.map(branch => {
     const matchingPR = mergedPRs.get(branch.name);
-    const safetyCheck = isBranchSafeToDelete(branch, currentBranch, matchingPR);
+    const safetyCheck = isBranchSafeToDelete(branch, currentBranch, matchingPR, config);
 
     return {
       branch,

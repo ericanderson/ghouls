@@ -39,3 +39,27 @@ describe("OctokitPlus.getReference", () => {
     await expect(new OctokitPlus(octokit).getReference(prRef)).resolves.toEqual(data);
   });
 });
+
+describe("OctokitPlus.getDefaultBranch", () => {
+  it("returns the repository's default branch", async () => {
+    const get = vi.fn().mockResolvedValue({ data: { default_branch: "trunk" } });
+    const octokit = { rest: { repos: { get } } } as any;
+
+    await expect(new OctokitPlus(octokit).getDefaultBranch("owner", "repo")).resolves.toBe("trunk");
+    expect(get).toHaveBeenCalledWith({ owner: "owner", repo: "repo" });
+  });
+
+  it("throws when GitHub does not report a default branch", async () => {
+    const octokit = { rest: { repos: { get: vi.fn().mockResolvedValue({ data: {} }) } } } as any;
+
+    await expect(new OctokitPlus(octokit).getDefaultBranch("owner", "repo")).rejects.toThrow(
+      "GitHub did not report a default branch for owner/repo",
+    );
+  });
+
+  it("propagates API errors instead of carrying on without the default branch", async () => {
+    const octokit = { rest: { repos: { get: vi.fn().mockRejectedValue(httpError(404)) } } } as any;
+
+    await expect(new OctokitPlus(octokit).getDefaultBranch("owner", "repo")).rejects.toThrow("HTTP 404");
+  });
+});

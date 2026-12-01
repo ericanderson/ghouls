@@ -97,7 +97,7 @@ For other platforms and more installation options, visit: https://cli.github.com
 
 ## Delete remote branches
 
-Safely deletes remote branches that have been merged via pull requests.
+Safely deletes remote branches that have been merged via pull requests. Protected branches (see [Configuration](#configuration)) are never deleted.
 
 Run from within a git repository (auto-detects repo):
 
@@ -143,8 +143,9 @@ ghouls local --dry-run myorg/myrepo
 The `local` command includes several safety checks to prevent accidental deletion of important branches:
 
 - **Current branch protection**: Never deletes the currently checked out branch
-- **Protected branch names**: Automatically protects `main`, `master`, `develop`, `dev`, `staging`, `production`, and `prod` branches
-- **Release and hotfix branch protection**: Automatically protects release branches (`release/*`, `release-*`) and hotfix branches (`hotfix/*`)
+- **Protected branch names**: By default protects `main`, `master`, `develop`, `dev`, `staging`, `production`, and `prod` branches
+- **Release and hotfix branch protection**: By default protects release branches (`release/**`, `release-*`, `release-*/**`) and hotfix branches (`hotfix/**`), including nested names such as `release/2024/q1`
+- **Configurable**: The protected list can be changed per repository or per user; `main`, `master` and the repository's default branch stay protected regardless (see [Configuration](#configuration))
 - **SHA verification**: Only deletes branches where the local SHA matches the pull request head SHA
 - **Merge verification**: Only considers pull requests that were actually merged (not just closed)
 - **Unpushed commits protection**: Skips branches that have unpushed commits
@@ -168,7 +169,7 @@ Skipping unsafe branches:
   - main (protected branch)
   - feature/wip-work (2 unpushed commits)
   - fix/critical-bug (current branch)
-  - hotfix/emergency (SHA mismatch with PR head)
+  - fix/emergency (SHA mismatch with PR head)
 
 Would delete 3 branches:
 [DRY RUN] Would delete: feature/user-auth (#123)
@@ -261,3 +262,128 @@ pnpm test:coverage
 ```
 
 The test suite includes comprehensive unit tests covering all core functionality, utilities, and edge cases.
+
+# Configuration
+
+Ghouls supports optional configuration to customize which branches are protected from deletion. The same rules apply to `ghouls remote`, `ghouls local` and `ghouls all`.
+
+## Configuration File Locations
+
+Ghouls looks for configuration files in the following order (first found takes precedence):
+
+1. **Environment variable**: `GHOULS_CONFIG=/path/to/config.json`. If set, this file must exist.
+2. **Repository root**: `.config/ghouls.json`, relative to the top of the working tree (`git rev-parse --show-toplevel`, so linked worktrees and submodules use their own root)
+3. **User home**: `~/.config/ghouls/config.json`
+
+The first file that sets `protectedBranches` decides the list; lists from different files are not combined.
+
+## Invalid Configuration Stops the Run
+
+If a configuration file exists but cannot be read, is not valid JSON, or does not match the format below (including any unknown or misspelled key), Ghouls stops before deleting anything and prints every failing file with its problem. It never falls back to the defaults, because the broken file might be the one protecting your branches.
+
+## Configuration Format
+
+```json
+{
+  "protectedBranches": ["$GHOULS_DEFAULT", "production"]
+}
+```
+
+`protectedBranches` is the only key. Any other key is an error.
+
+## Configuration Options
+
+### `protectedBranches` (optional array of strings)
+
+List of branch names and patterns that should never be deleted (case-insensitive). Supports both exact branch names and [micromatch](https://github.com/micromatch/micromatch) glob patterns (e.g., `"release/**"`, `"hotfix-*"`). `*` does not cross a `/`; use `**` to match nested names such as `release/2024/q1`. Entries cannot be empty strings.
+
+**Default protected branches**: `["main", "master", "develop", "dev", "staging", "production", "prod", "release/**", "release-*", "release-*/**", "hotfix/**"]`
+
+### Always Protected
+
+`main`, `master` and the repository's default branch (as reported by GitHub) are always protected. No configuration can remove them, not even an empty `protectedBranches` list or a list without `$GHOULS_DEFAULT`. If Ghouls cannot look up the default branch, it stops without deleting anything.
+
+### Extending vs Replacing Default Protection
+
+You can either **replace** the default protected branches, or **extend** them with additional custom branches using the `$GHOULS_DEFAULT` placeholder.
+
+#### Replace (Default Behavior)
+
+When you specify `protectedBranches` without the `$GHOULS_DEFAULT` placeholder, your configuration replaces the default protected branches:
+
+```json
+{
+  "protectedBranches": ["production"]
+}
+```
+
+This protects `production` plus the always-protected branches (`main`, `master` and the repository's default branch). The other defaults, such as `develop` and `release/**`, are no longer protected.
+
+#### Extend with `$GHOULS_DEFAULT`
+
+To keep all the default protected branches and add your own custom ones, use the `$GHOULS_DEFAULT` placeholder:
+
+```json
+{
+  "protectedBranches": ["$GHOULS_DEFAULT", "custom-branch", "feature-*"]
+}
+```
+
+The `$GHOULS_DEFAULT` placeholder gets expanded to include all default protected branches. You can position it anywhere in the array:
+
+```json
+{
+  "protectedBranches": ["urgent-*", "$GHOULS_DEFAULT", "experimental"]
+}
+```
+
+This approach is similar to Turborepo's `$TURBO_DEFAULT$` syntax and allows you to extend rather than replace the defaults.
+
+### Benefits of Using `$GHOULS_DEFAULT`
+
+- **Future-proof**: Automatically includes new default protections added in future Ghouls versions
+- **Safer**: Reduces risk of accidentally removing important default protections
+- **Cleaner**: Avoids duplicating the full list of default branches in your config
+- **Flexible**: Can be positioned anywhere in your array for custom ordering
+
+## Examples
+
+### Replace with custom branches only
+
+```json
+{
+  "protectedBranches": ["production", "staging"]
+}
+```
+
+### Extend defaults with custom branches
+
+```json
+{
+  "protectedBranches": ["$GHOULS_DEFAULT", "custom-branch", "feature-*"]
+}
+```
+
+### Custom branches with defaults at the end
+
+```json
+{
+  "protectedBranches": ["urgent-*", "experimental", "$GHOULS_DEFAULT"]
+}
+```
+
+### Minimal protection (always-protected branches only)
+
+```json
+{
+  "protectedBranches": []
+}
+```
+
+### Use only defaults (explicit)
+
+```json
+{
+  "protectedBranches": ["$GHOULS_DEFAULT"]
+}
+```

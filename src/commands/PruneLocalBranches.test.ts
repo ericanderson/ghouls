@@ -2,9 +2,16 @@ import inquirer from "inquirer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OctokitPlus, PullRequest } from "../OctokitPlus.js";
 import { filterSafeBranches } from "../utils/branchSafetyChecks.js";
+import { InvalidConfigError, loadConfig } from "../utils/configLoader.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
-import { deleteLocalBranch, getCurrentBranch, getLocalBranches, isGitRepository } from "../utils/localGitOperations.js";
+import {
+  deleteLocalBranch,
+  getBranchStatus,
+  getCurrentBranch,
+  getLocalBranches,
+  isGitRepository,
+} from "../utils/localGitOperations.js";
 import type { LocalBranch } from "../utils/localGitOperations.js";
 import { pruneLocalBranchesCommand } from "./PruneLocalBranches.js";
 
@@ -12,6 +19,10 @@ import { pruneLocalBranchesCommand } from "./PruneLocalBranches.js";
 vi.mock("../../src/utils/createOctokitPlus.js");
 vi.mock("../../src/utils/getGitRemote.js");
 vi.mock("../../src/utils/localGitOperations.js");
+vi.mock("../../src/utils/configLoader.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../utils/configLoader.js")>()),
+  loadConfig: vi.fn(),
+}));
 vi.mock("../../src/utils/branchSafetyChecks.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../utils/branchSafetyChecks.js")>()),
   filterSafeBranches: vi.fn(),
@@ -25,7 +36,9 @@ const mockedGetLocalBranches = vi.mocked(getLocalBranches);
 const mockedGetCurrentBranch = vi.mocked(getCurrentBranch);
 const mockedDeleteLocalBranch = vi.mocked(deleteLocalBranch);
 const mockedIsGitRepository = vi.mocked(isGitRepository);
+const mockedGetBranchStatus = vi.mocked(getBranchStatus);
 const mockedFilterSafeBranches = vi.mocked(filterSafeBranches);
+const mockedLoadConfig = vi.mocked(loadConfig);
 const mockedInquirer = vi.mocked(inquirer);
 
 describe("PruneLocalBranches", () => {
@@ -104,10 +117,13 @@ describe("PruneLocalBranches", () => {
       getPullRequests: vi.fn(),
       getReference: vi.fn(),
       deleteReference: vi.fn(),
+      getDefaultBranch: vi.fn().mockResolvedValue("main"),
     } as any;
 
     mockedCreateOctokitPlus.mockReturnValue(mockOctokitPlus);
     mockedIsGitRepository.mockReturnValue(true);
+    // No configuration files by default
+    mockedLoadConfig.mockReturnValue({});
   });
 
   afterEach(() => {
@@ -580,6 +596,92 @@ describe("PruneLocalBranches", () => {
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 1 local branches");
       expect(consoleLogSpy).toHaveBeenCalledWith("\nDeleting 1 branch:");
       expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 1 branch");
+    });
+  });
+
+  describe("configuration", () => {
+    const useRealSafetyChecks = async () => {
+      const actual = await vi.importActual<typeof import("../utils/branchSafetyChecks.js")>(
+        "../utils/branchSafetyChecks.js",
+      );
+      mockedFilterSafeBranches.mockImplementation(actual.filterSafeBranches);
+      mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
+    };
+
+    beforeEach(() => {
+      mockedGetCurrentBranch.mockReturnValue("some-other-branch");
+      mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+    });
+
+    it("stops before touching any branch when a config file is invalid", async () => {
+      mockedLoadConfig.mockImplementation(() => {
+        throw new InvalidConfigError([]);
+      });
+      mockedGetLocalBranches.mockReturnValue([createLocalBranch("feature-1", "abc123")]);
+
+      await expect(pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" })).rejects
+        .toThrow(InvalidConfigError);
+
+      expect(mockOctokitPlus.getPullRequests).not.toHaveBeenCalled();
+      expect(mockedFilterSafeBranches).not.toHaveBeenCalled();
+      expect(mockedDeleteLocalBranch).not.toHaveBeenCalled();
+    });
+
+    it("fetches the default branch once and passes the effective config to the safety checks", async () => {
+      mockedLoadConfig.mockReturnValue({ protectedBranches: ["custom-*"] });
+      (mockOctokitPlus.getDefaultBranch as any).mockResolvedValue("trunk");
+      mockedGetLocalBranches.mockReturnValue([createLocalBranch("feature-1", "abc123")]);
+      mockedFilterSafeBranches.mockReturnValue([]);
+      (mockOctokitPlus.getPullRequests as any).mockImplementation(() => (async function*() {})());
+
+      await pruneLocalBranchesCommand.handler!({ dryRun: true, _: [], $0: "ghouls" });
+
+      expect(mockOctokitPlus.getDefaultBranch).toHaveBeenCalledTimes(1);
+      expect(mockOctokitPlus.getDefaultBranch).toHaveBeenCalledWith("owner", "repo");
+      expect(mockedFilterSafeBranches.mock.calls[0][3]).toEqual({
+        protectedBranches: ["custom-*"],
+        alwaysProtectedBranches: ["main", "master", "trunk"],
+      });
+    });
+
+    it("never deletes the default branch, main or master even when the config protects nothing", async () => {
+      await useRealSafetyChecks();
+      mockedLoadConfig.mockReturnValue({ protectedBranches: [] });
+      (mockOctokitPlus.getDefaultBranch as any).mockResolvedValue("trunk");
+
+      const names = ["trunk", "main", "master", "develop"];
+      mockedGetLocalBranches.mockReturnValue(names.map(name => createLocalBranch(name, `sha-${name}`)));
+      const prs = names.map((name, i) => createPullRequest(i + 1, name, `sha-${name}`, `merge-${name}`));
+      (mockOctokitPlus.getPullRequests as any).mockImplementation(() =>
+        (async function*() {
+          yield* prs;
+        })()
+      );
+
+      await pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" });
+
+      // The empty list replaced the other defaults, so develop goes; the minimum stays
+      expect(mockedDeleteLocalBranch).toHaveBeenCalledTimes(1);
+      expect(mockedDeleteLocalBranch).toHaveBeenCalledWith("develop");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  - trunk (protected branch)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  - main (protected branch)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  - master (protected branch)");
+    });
+
+    it("protects nested release branches by default", async () => {
+      await useRealSafetyChecks();
+      mockedGetLocalBranches.mockReturnValue([createLocalBranch("release/2024/q1", "sha-r")]);
+      const pr = createPullRequest(1, "release/2024/q1", "sha-r", "merge-r");
+      (mockOctokitPlus.getPullRequests as any).mockImplementation(() =>
+        (async function*() {
+          yield pr;
+        })()
+      );
+
+      await pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" });
+
+      expect(mockedDeleteLocalBranch).not.toHaveBeenCalled();
+      expect(consoleLogSpy).toHaveBeenCalledWith("  - release/2024/q1 (protected branch)");
     });
   });
 });

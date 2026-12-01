@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getEffectiveConfig, GHOULS_DEFAULT_PLACEHOLDER } from "../config/getEffectiveConfig.js";
+import { GhoulsConfig } from "../config/GhoulsConfig.js";
 import type { PullRequest } from "../OctokitPlus.js";
 import {
   filterSafeBranches,
@@ -12,6 +14,9 @@ import { getBranchStatus } from "./localGitOperations.js";
 // Mock localGitOperations
 vi.mock("../../src/utils/localGitOperations.js");
 const mockedGetBranchStatus = vi.mocked(getBranchStatus);
+
+// No configuration file and no known default branch: the built-in defaults plus main and master
+const defaults = getEffectiveConfig();
 
 describe("branchSafetyChecks", () => {
   beforeEach(() => {
@@ -63,7 +68,7 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("main", "abc123", true);
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "develop");
+        const result = isBranchSafeToDelete(branch, "develop", undefined, defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -75,7 +80,7 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("main", "abc123", false);
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main");
+        const result = isBranchSafeToDelete(branch, "main", undefined, defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -92,7 +97,7 @@ describe("branchSafetyChecks", () => {
           const branch = createLocalBranch(branchName, "abc123");
           mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-          const result = isBranchSafeToDelete(branch, "other-branch");
+          const result = isBranchSafeToDelete(branch, "other-branch", undefined, defaults);
 
           expect(result).toEqual({
             safe: false,
@@ -104,7 +109,7 @@ describe("branchSafetyChecks", () => {
           const branch = createLocalBranch(branchName.toUpperCase(), "abc123");
           mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-          const result = isBranchSafeToDelete(branch, "other-branch");
+          const result = isBranchSafeToDelete(branch, "other-branch", undefined, defaults);
 
           expect(result).toEqual({
             safe: false,
@@ -117,28 +122,35 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("feature/test", "abc123");
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
+        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"), defaults);
 
         expect(result).toEqual({ safe: true });
       });
     });
 
-    describe("release and hotfix branch checks", () => {
+    describe("release and hotfix branch checks (via glob patterns)", () => {
       const releaseBranches = [
         "release/v1.0.0",
         "release/1.0",
         "release/v2.1.3",
         "release/2024.1",
         "RELEASE/V1.0.0", // Test case insensitive
+        "release/2024/q1", // Nested
+        "release/v1/rc/2", // Deeply nested
+        "Release/2024/Q1", // Nested, case insensitive
         "release-v1.0.0",
         "release-1.0",
         "release-v2.1.3",
         "release-2024.1",
         "RELEASE-V1.0.0", // Test case insensitive
+        "release-2024/q1", // Nested under a release- prefix
         "hotfix/urgent-bug",
         "hotfix/v1.0.1",
         "hotfix/security-patch",
         "HOTFIX/URGENT-BUG", // Test case insensitive
+        "hotfix/v1/urgent", // Nested
+        "release", // release/** also covers the bare name
+        "hotfix", // hotfix/** also covers the bare name
       ];
 
       releaseBranches.forEach(branchName => {
@@ -146,11 +158,11 @@ describe("branchSafetyChecks", () => {
           const branch = createLocalBranch(branchName, "abc123");
           mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-          const result = isBranchSafeToDelete(branch, "main");
+          const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"), defaults);
 
           expect(result).toEqual({
             safe: false,
-            reason: "release/hotfix branch",
+            reason: "protected branch",
           });
         });
       });
@@ -158,8 +170,6 @@ describe("branchSafetyChecks", () => {
       const nonReleaseBranches = [
         "feature/release-notes", // Contains "release" but not a release branch
         "bugfix/hotfix-issue", // Contains "hotfix" but not a hotfix branch
-        "release", // Just "release" without separator
-        "hotfix", // Just "hotfix" without separator
         "releases/v1.0.0", // Plural "releases"
         "hotfixes/v1.0.1", // Plural "hotfixes"
         "pre-release/v1.0.0", // Has prefix before "release"
@@ -171,62 +181,7 @@ describe("branchSafetyChecks", () => {
           const branch = createLocalBranch(branchName, "abc123");
           mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-          const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
-
-          expect(result).toEqual({ safe: true });
-        });
-      });
-    });
-
-    describe("release and hotfix branch checks", () => {
-      const releaseBranches = [
-        "release/v1.0.0",
-        "release/1.0",
-        "release/v2.1.3",
-        "release/2024.1",
-        "RELEASE/V1.0.0", // Test case insensitive
-        "release-v1.0.0",
-        "release-1.0",
-        "release-v2.1.3",
-        "release-2024.1",
-        "RELEASE-V1.0.0", // Test case insensitive
-        "hotfix/urgent-bug",
-        "hotfix/v1.0.1",
-        "hotfix/security-patch",
-        "HOTFIX/URGENT-BUG", // Test case insensitive
-      ];
-
-      releaseBranches.forEach(branchName => {
-        it(`should not allow deleting release/hotfix branch: ${branchName}`, () => {
-          const branch = createLocalBranch(branchName, "abc123");
-          mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
-
-          const result = isBranchSafeToDelete(branch, "main");
-
-          expect(result).toEqual({
-            safe: false,
-            reason: "release/hotfix branch",
-          });
-        });
-      });
-
-      const nonReleaseBranches = [
-        "feature/release-notes", // Contains "release" but not a release branch
-        "bugfix/hotfix-issue", // Contains "hotfix" but not a hotfix branch
-        "release", // Just "release" without separator
-        "hotfix", // Just "hotfix" without separator
-        "releases/v1.0.0", // Plural "releases"
-        "hotfixes/v1.0.1", // Plural "hotfixes"
-        "pre-release/v1.0.0", // Has prefix before "release"
-        "my-hotfix/urgent", // Has prefix before "hotfix"
-      ];
-
-      nonReleaseBranches.forEach(branchName => {
-        it(`should allow deleting non-release branch: ${branchName}`, () => {
-          const branch = createLocalBranch(branchName, "abc123");
-          mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
-
-          const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
+          const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"), defaults);
 
           expect(result).toEqual({ safe: true });
         });
@@ -239,7 +194,7 @@ describe("branchSafetyChecks", () => {
         const pr = createPullRequest("different-sha", "merge-sha");
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main", pr);
+        const result = isBranchSafeToDelete(branch, "main", pr, defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -252,7 +207,7 @@ describe("branchSafetyChecks", () => {
         const pr = createPullRequest("abc123"); // No merge commit SHA
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main", pr);
+        const result = isBranchSafeToDelete(branch, "main", pr, defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -265,7 +220,7 @@ describe("branchSafetyChecks", () => {
         const pr = createPullRequest("abc123", "merge-sha");
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main", pr);
+        const result = isBranchSafeToDelete(branch, "main", pr, defaults);
 
         expect(result).toEqual({ safe: true });
       });
@@ -276,7 +231,7 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("feature-branch", "abc123");
         mockedGetBranchStatus.mockReturnValue({ ahead: 2, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
+        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"), defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -288,7 +243,7 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("feature-branch", "abc123");
         mockedGetBranchStatus.mockReturnValue({ ahead: 1, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
+        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"), defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -300,7 +255,7 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("feature-branch", "abc123");
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 2 });
 
-        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
+        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"), defaults);
 
         expect(result).toEqual({ safe: true });
       });
@@ -309,7 +264,7 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("feature-branch", "abc123");
         mockedGetBranchStatus.mockReturnValue(null);
 
-        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
+        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"), defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -324,7 +279,7 @@ describe("branchSafetyChecks", () => {
         const pr = createPullRequest("abc123", "merge-sha");
         mockedGetBranchStatus.mockReturnValue({ ahead: 5, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "develop", pr);
+        const result = isBranchSafeToDelete(branch, "develop", pr, defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -337,7 +292,7 @@ describe("branchSafetyChecks", () => {
         const pr = createPullRequest("abc123", "merge-sha");
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "develop", pr);
+        const result = isBranchSafeToDelete(branch, "develop", pr, defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -350,24 +305,11 @@ describe("branchSafetyChecks", () => {
         const pr = createPullRequest("abc123", "merge-sha");
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main", pr);
+        const result = isBranchSafeToDelete(branch, "main", pr, defaults);
 
         expect(result).toEqual({
           safe: false,
-          reason: "release/hotfix branch",
-        });
-      });
-
-      it("should prioritize release/hotfix branch check over PR checks", () => {
-        const branch = createLocalBranch("release/v1.0.0", "abc123");
-        const pr = createPullRequest("abc123", "merge-sha");
-        mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
-
-        const result = isBranchSafeToDelete(branch, "main", pr);
-
-        expect(result).toEqual({
-          safe: false,
-          reason: "release/hotfix branch",
+          reason: "protected branch",
         });
       });
 
@@ -376,7 +318,7 @@ describe("branchSafetyChecks", () => {
         const pr = createPullRequest("different-sha", "merge-sha");
         mockedGetBranchStatus.mockReturnValue({ ahead: 2, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main", pr);
+        const result = isBranchSafeToDelete(branch, "main", pr, defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -389,7 +331,7 @@ describe("branchSafetyChecks", () => {
         const pr = createPullRequest("abc123"); // Not merged
         mockedGetBranchStatus.mockReturnValue({ ahead: 2, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main", pr);
+        const result = isBranchSafeToDelete(branch, "main", pr, defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -402,7 +344,7 @@ describe("branchSafetyChecks", () => {
         const pr = createPullRequest("abc123", "merge-sha");
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main", pr);
+        const result = isBranchSafeToDelete(branch, "main", pr, defaults);
 
         expect(result).toEqual({ safe: true });
       });
@@ -411,7 +353,7 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("feature-branch", "abc123");
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main");
+        const result = isBranchSafeToDelete(branch, "main", undefined, defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -426,7 +368,7 @@ describe("branchSafetyChecks", () => {
         const pr = { ...createPullRequest("abc123", "test-merge-sha"), merged_at: null };
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main", pr);
+        const result = isBranchSafeToDelete(branch, "main", pr, defaults);
 
         expect(result).toEqual({
           safe: false,
@@ -438,18 +380,53 @@ describe("branchSafetyChecks", () => {
 
   describe("getProtectedBranchReason", () => {
     it.each(["main", "MASTER", "develop", "prod"])("flags %s as a protected branch", name => {
-      expect(getProtectedBranchReason(name)).toBe("protected branch");
+      expect(getProtectedBranchReason(name, defaults)).toBe("protected branch");
     });
 
-    it.each(["release/v1.0.0", "release/2024/q1", "release-1.0", "hotfix/urgent", "hotfix/v1/urgent"])(
-      "flags %s as a release/hotfix branch",
+    it.each([
+      "release/v1.0.0",
+      "release/2024/q1",
+      "release-1.0",
+      "release-1.0/patch",
+      "hotfix/urgent",
+      "hotfix/v1/urgent",
+    ])(
+      "flags %s as a protected release/hotfix branch",
       name => {
-        expect(getProtectedBranchReason(name)).toBe("release/hotfix branch");
+        expect(getProtectedBranchReason(name, defaults)).toBe("protected branch");
       },
     );
 
     it.each(["feature/x", "releases/v1", "my-hotfix/urgent"])("does not flag %s", name => {
-      expect(getProtectedBranchReason(name)).toBeUndefined();
+      expect(getProtectedBranchReason(name, defaults)).toBeUndefined();
+    });
+
+    describe("minimum protection that no configuration can remove", () => {
+      it.each([
+        ["a list without $GHOULS_DEFAULT", { protectedBranches: ["custom"] }],
+        ["an empty list", { protectedBranches: [] }],
+      ])("keeps main, master and the default branch protected with %s", (_label, config: GhoulsConfig) => {
+        const effective = getEffectiveConfig(config, "trunk");
+
+        for (const name of ["main", "master", "trunk", "MAIN", "Trunk"]) {
+          expect(getProtectedBranchReason(name, effective)).toBe("protected branch");
+        }
+      });
+
+      it("lets a list without $GHOULS_DEFAULT replace the other defaults", () => {
+        const effective = getEffectiveConfig({ protectedBranches: ["custom"] }, "trunk");
+
+        expect(getProtectedBranchReason("develop", effective)).toBeUndefined();
+        expect(getProtectedBranchReason("release/1.0", effective)).toBeUndefined();
+        expect(getProtectedBranchReason("custom", effective)).toBe("protected branch");
+      });
+
+      it("treats the default branch as an exact name, not a glob pattern", () => {
+        const effective = getEffectiveConfig({ protectedBranches: [] }, "v*");
+
+        expect(getProtectedBranchReason("v*", effective)).toBe("protected branch");
+        expect(getProtectedBranchReason("v2", effective)).toBeUndefined();
+      });
     });
   });
 
@@ -520,7 +497,7 @@ describe("branchSafetyChecks", () => {
 
       mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-      const result = filterSafeBranches(branches, "main", mergedPRs);
+      const result = filterSafeBranches(branches, "main", mergedPRs, defaults);
 
       expect(result).toHaveLength(3);
 
@@ -558,7 +535,7 @@ describe("branchSafetyChecks", () => {
 
       mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-      const result = filterSafeBranches(branches, "main", mergedPRs);
+      const result = filterSafeBranches(branches, "main", mergedPRs, defaults);
 
       expect(result).toHaveLength(2);
 
@@ -578,7 +555,7 @@ describe("branchSafetyChecks", () => {
     });
 
     it("should handle empty branches array", () => {
-      const result = filterSafeBranches([], "main", new Map());
+      const result = filterSafeBranches([], "main", new Map(), defaults);
 
       expect(result).toEqual([]);
     });
@@ -590,7 +567,7 @@ describe("branchSafetyChecks", () => {
 
       mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-      const result = filterSafeBranches(branches, "main");
+      const result = filterSafeBranches(branches, "main", new Map(), defaults);
 
       expect(result).toHaveLength(1);
       expect(result[0]).toEqual({
@@ -621,7 +598,7 @@ describe("branchSafetyChecks", () => {
         return { ahead: 0, behind: 0 };
       });
 
-      const result = filterSafeBranches(branches, "other", mergedPRs);
+      const result = filterSafeBranches(branches, "other", mergedPRs, defaults);
 
       expect(result).toHaveLength(5);
 
@@ -640,13 +617,7 @@ describe("branchSafetyChecks", () => {
       // release/v1.0.0 - release branch
       expect(result[2].safetyCheck).toEqual({
         safe: false,
-        reason: "release/hotfix branch",
-      });
-
-      // release/v1.0.0 - release branch
-      expect(result[2].safetyCheck).toEqual({
-        safe: false,
-        reason: "release/hotfix branch",
+        reason: "protected branch",
       });
 
       // feature-safe - safe
@@ -671,11 +642,175 @@ describe("branchSafetyChecks", () => {
 
       mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-      filterSafeBranches(branches, "main", mergedPRs);
+      filterSafeBranches(branches, "main", mergedPRs, defaults);
 
       expect(mockedGetBranchStatus).toHaveBeenCalledTimes(2);
       expect(mockedGetBranchStatus).toHaveBeenCalledWith("feature-1");
       expect(mockedGetBranchStatus).toHaveBeenCalledWith("feature-2");
+    });
+  });
+
+  describe("configuration support", () => {
+    const createLocalBranch = (name: string, sha: string, isCurrent: boolean = false): LocalBranch => ({
+      name,
+      sha,
+      isCurrent,
+    });
+
+    const createMergedPullRequest = (headRef: string, headSha: string): PullRequest => ({
+      id: 456,
+      number: 2,
+      user: { login: "user" },
+      state: "closed",
+      head: {
+        label: `user:${headRef}`,
+        ref: headRef,
+        sha: headSha,
+        repo: { name: "test-repo", owner: { login: "user" }, fork: false },
+      },
+      base: {
+        label: "user:main",
+        ref: "main",
+        sha: "base-sha",
+        repo: { name: "test-repo", owner: { login: "user" }, fork: false },
+      },
+      merge_commit_sha: "merge-sha",
+      merged_at: "2024-01-01T00:00:00Z",
+    });
+
+    // Every branch below has a matching merged PR, so only the protection rules decide
+    const check = (name: string, config: GhoulsConfig, defaultBranch?: string) =>
+      isBranchSafeToDelete(
+        createLocalBranch(name, "abc123"),
+        "some-other-branch",
+        createMergedPullRequest(name, "abc123"),
+        getEffectiveConfig(config, defaultBranch),
+      );
+
+    beforeEach(() => {
+      mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
+    });
+
+    describe("glob patterns", () => {
+      it("should support glob patterns in custom configuration", () => {
+        expect(check("feature-123-test", { protectedBranches: ["main", "feature-*-test"] })).toEqual({
+          safe: false,
+          reason: "protected branch",
+        });
+      });
+
+      it.each([
+        ["experimental-feature", "experimental-*"],
+        ["temp/something", "temp/*"],
+        ["temp/nested/deeper", "temp/**"],
+        ["backup-2024-01-01", "backup-*"],
+      ])("protects %s with pattern %s", (name, pattern) => {
+        expect(check(name, { protectedBranches: [pattern] })).toEqual({
+          safe: false,
+          reason: "protected branch",
+        });
+      });
+
+      it("should handle case-insensitive glob matching", () => {
+        expect(check("FEATURE-TEST", { protectedBranches: ["feature-*"] })).toEqual({
+          safe: false,
+          reason: "protected branch",
+        });
+      });
+
+      it("should allow deletion when branch doesn't match any glob pattern", () => {
+        expect(check("feature-docs-update", { protectedBranches: ["main", "release-*", "hotfix/**"] })).toEqual({
+          safe: true,
+        });
+      });
+    });
+
+    describe("custom protected branches", () => {
+      it("should use custom protected branch list", () => {
+        expect(check("custom-protected", { protectedBranches: ["main", "custom-protected"] })).toEqual({
+          safe: false,
+          reason: "protected branch",
+        });
+      });
+
+      it("should not protect other default branches when a custom list without $GHOULS_DEFAULT is provided", () => {
+        expect(check("develop", { protectedBranches: ["main", "staging"] })).toEqual({ safe: true });
+      });
+
+      it("should be case-insensitive for custom protected branches", () => {
+        expect(check("CUSTOM-PROTECTED", { protectedBranches: ["main", "custom-protected"] })).toEqual({
+          safe: false,
+          reason: "protected branch",
+        });
+      });
+
+      it("should keep the defaults and add custom branches with $GHOULS_DEFAULT", () => {
+        const config = { protectedBranches: [GHOULS_DEFAULT_PLACEHOLDER, "custom-protected"] };
+
+        expect(check("custom-protected", config).safe).toBe(false);
+        expect(check("develop", config).safe).toBe(false);
+        expect(check("release/2024/q1", config).safe).toBe(false);
+        expect(check("feature-x", config)).toEqual({ safe: true });
+      });
+    });
+
+    describe("minimum protection", () => {
+      it.each(["main", "master", "trunk"])(
+        "never allows deleting %s, even when the configured list is empty",
+        name => {
+          expect(check(name, { protectedBranches: [] }, "trunk")).toEqual({
+            safe: false,
+            reason: "protected branch",
+          });
+        },
+      );
+
+      it("allows deleting other branches when the configured list is empty", () => {
+        expect(check("develop", { protectedBranches: [] }, "trunk")).toEqual({ safe: true });
+      });
+    });
+
+    describe("filterSafeBranches with configuration", () => {
+      it("should pass configuration to isBranchSafeToDelete", () => {
+        const branches = [
+          createLocalBranch("custom-protected", "abc123"),
+          createLocalBranch("release/v1.0.0", "def456"),
+          createLocalBranch("safe-branch", "ghi789"),
+        ];
+        const mergedPRs = new Map([
+          ["custom-protected", createMergedPullRequest("custom-protected", "abc123")],
+          ["release/v1.0.0", createMergedPullRequest("release/v1.0.0", "def456")],
+          ["safe-branch", createMergedPullRequest("safe-branch", "ghi789")],
+        ]);
+
+        const result = filterSafeBranches(
+          branches,
+          "main",
+          mergedPRs,
+          getEffectiveConfig({ protectedBranches: ["custom-protected"] }),
+        );
+
+        expect(result.map(r => r.safetyCheck)).toEqual([
+          { safe: false, reason: "protected branch" },
+          // The custom list replaced the release/** default
+          { safe: true },
+          { safe: true },
+        ]);
+      });
+    });
+
+    it("still checks the current branch first", () => {
+      const result = isBranchSafeToDelete(
+        createLocalBranch("custom-protected", "abc123", true),
+        "custom-protected",
+        undefined,
+        getEffectiveConfig({ protectedBranches: ["custom-protected"] }),
+      );
+
+      expect(result).toEqual({
+        safe: false,
+        reason: "current branch",
+      });
     });
   });
 });
