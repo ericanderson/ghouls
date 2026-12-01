@@ -2,6 +2,7 @@ import inquirer from "inquirer";
 import ProgressBar from "progress";
 import type { CommandModule } from "yargs";
 import { OctokitPlus, PullRequest } from "../OctokitPlus.js";
+import { getProtectedBranchReason, isPullRequestMerged } from "../utils/branchSafetyChecks.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import { ownerAndRepoMatch } from "../utils/ownerAndRepoMatch.js";
@@ -150,33 +151,53 @@ class PrunePullRequest {
       }:`,
     );
 
-    const bar = new ProgressBar(":bar :branch (:current/:total)", {
-      total: selectedBranches.length,
-      width: 30,
-    });
+    // Use progress bar only if we have a TTY, otherwise use simple logging.
+    // progress's interrupt() calls stream.clearLine(), which doesn't exist on a non-TTY stream.
+    const isTTY = process.stderr.isTTY;
+    let bar: ProgressBar | null = null;
+
+    if (isTTY) {
+      bar = new ProgressBar(":bar :branch (:current/:total)", {
+        total: selectedBranches.length,
+        width: 30,
+        stream: process.stderr,
+      });
+    }
+
+    const report = (message: string) => {
+      if (bar) {
+        bar.interrupt(message);
+      } else {
+        console.log(message);
+      }
+    };
 
     let deletedCount = 0;
     let errorCount = 0;
 
     for (const { ref, pr } of selectedBranches) {
-      bar.update(deletedCount + errorCount, { branch: `${ref} (#${pr.number})` });
+      if (bar) {
+        bar.update(deletedCount + errorCount, { branch: `${ref} (#${pr.number})` });
+      }
 
       try {
         if (this.dryRun) {
-          bar.interrupt(`[DRY RUN] Would delete: ${ref} (PR #${pr.number})`);
+          report(`[DRY RUN] Would delete: ${ref} (PR #${pr.number})`);
         } else {
           await this.octokitPlus.deleteReference(pr.head);
-          bar.interrupt(`Deleted: ${ref} (PR #${pr.number})`);
+          report(`Deleted: ${ref} (PR #${pr.number})`);
         }
         deletedCount++;
       } catch (error) {
-        bar.interrupt(`Error deleting ${ref}: ${error instanceof Error ? error.message : String(error)}`);
+        report(`Error deleting ${ref}: ${error instanceof Error ? error.message : String(error)}`);
         errorCount++;
       }
     }
 
-    bar.update(selectedBranches.length, { branch: "" });
-    bar.terminate();
+    if (bar) {
+      bar.update(selectedBranches.length, { branch: "" });
+      bar.terminate();
+    }
 
     // Summary
     console.log(`\nSummary:`);
@@ -204,7 +225,13 @@ class PrunePullRequest {
     });
 
     for await (const pr of pullRequests) {
-      if (!pr.merge_commit_sha || !ownerAndRepoMatch(pr.head, pr.base)) {
+      // merged_at, not merge_commit_sha: GitHub sets merge_commit_sha on PRs closed without merging too
+      if (!isPullRequestMerged(pr) || !ownerAndRepoMatch(pr.head, pr.base)) {
+        continue;
+      }
+
+      // Never delete main/develop/release/hotfix etc., even if they were the head of a merged PR
+      if (getProtectedBranchReason(pr.head.ref)) {
         continue;
       }
 

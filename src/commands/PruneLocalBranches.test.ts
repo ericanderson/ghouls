@@ -12,7 +12,10 @@ import { pruneLocalBranchesCommand } from "./PruneLocalBranches.js";
 vi.mock("../../src/utils/createOctokitPlus.js");
 vi.mock("../../src/utils/getGitRemote.js");
 vi.mock("../../src/utils/localGitOperations.js");
-vi.mock("../../src/utils/branchSafetyChecks.js");
+vi.mock("../../src/utils/branchSafetyChecks.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../utils/branchSafetyChecks.js")>()),
+  filterSafeBranches: vi.fn(),
+}));
 vi.mock("progress");
 vi.mock("inquirer");
 
@@ -67,6 +70,7 @@ describe("PruneLocalBranches", () => {
       },
     },
     merge_commit_sha: mergeCommitSha || null,
+    merged_at: mergeCommitSha ? "2024-01-01T00:00:00Z" : null,
   });
 
   beforeEach(() => {
@@ -402,24 +406,28 @@ describe("PruneLocalBranches", () => {
       expect(consoleLogSpy).toHaveBeenCalledWith("  Would delete: 1 branch");
     });
 
-    it("should handle branches without matching PRs", async () => {
+    it("should skip branches without matching PRs", async () => {
       const branches = [createLocalBranch("feature-no-pr", "abc123")];
 
       mockedGetLocalBranches.mockReturnValue(branches);
       mockedGetCurrentBranch.mockReturnValue("main");
       mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
 
-      mockedFilterSafeBranches.mockReturnValue([
-        { branch: branches[0], safetyCheck: { safe: true }, matchingPR: undefined },
-      ]);
+      // Use the real safety checks so this exercises the actual rule, not a mocked verdict
+      const actual = await vi.importActual<typeof import("../utils/branchSafetyChecks.js")>(
+        "../utils/branchSafetyChecks.js",
+      );
+      mockedFilterSafeBranches.mockImplementation(actual.filterSafeBranches);
 
       // Mock async generator for getPullRequests (no PRs)
       const asyncGenerator = (async function*() {})();
       (mockOctokitPlus.getPullRequests as any).mockImplementation(() => asyncGenerator);
 
-      await pruneLocalBranchesCommand.handler!({ dryRun: true, _: [], $0: "ghouls" });
+      await pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" });
 
-      expect(consoleLogSpy).toHaveBeenCalledWith("[DRY RUN] Would delete: feature-no-pr (no PR)");
+      expect(mockedDeleteLocalBranch).not.toHaveBeenCalled();
+      expect(consoleLogSpy).toHaveBeenCalledWith("  - feature-no-pr (no merged PR)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("\nNo branches are safe to delete.");
     });
 
     it("should handle deletion errors", async () => {
@@ -458,6 +466,7 @@ describe("PruneLocalBranches", () => {
         createLocalBranch("main", "ghi789", true),
       ];
       const pr1 = createPullRequest(1, "feature-1", "abc123", "merge-sha-1");
+      const pr2 = createPullRequest(2, "feature-2", "def456", "merge-sha-2");
 
       mockedGetLocalBranches.mockReturnValue(branches);
       mockedGetCurrentBranch.mockReturnValue("main");
@@ -465,7 +474,7 @@ describe("PruneLocalBranches", () => {
 
       mockedFilterSafeBranches.mockReturnValue([
         { branch: branches[0], safetyCheck: { safe: true }, matchingPR: pr1 },
-        { branch: branches[1], safetyCheck: { safe: true }, matchingPR: undefined },
+        { branch: branches[1], safetyCheck: { safe: true }, matchingPR: pr2 },
         { branch: branches[2], safetyCheck: { safe: false, reason: "current branch" }, matchingPR: undefined },
       ]);
 
@@ -488,6 +497,8 @@ describe("PruneLocalBranches", () => {
       const branches = [createLocalBranch("feature-1", "abc123")];
       const mergedPR = createPullRequest(1, "feature-1", "abc123", "merge-sha-1");
       const closedPR = createPullRequest(2, "feature-2", "def456"); // No merge commit SHA
+      // Closed without merging: GitHub still reports a (test) merge_commit_sha, but merged_at is null
+      const abandonedPR = { ...createPullRequest(3, "feature-3", "fed654", "test-merge-sha"), merged_at: null };
 
       mockedGetLocalBranches.mockReturnValue(branches);
       mockedGetCurrentBranch.mockReturnValue("main");
@@ -501,6 +512,7 @@ describe("PruneLocalBranches", () => {
       const asyncGenerator = (async function*() {
         yield mergedPR;
         yield closedPR;
+        yield abandonedPR;
       })();
       (mockOctokitPlus.getPullRequests as any).mockImplementation(() => asyncGenerator);
 
@@ -508,6 +520,31 @@ describe("PruneLocalBranches", () => {
 
       // Should only count the merged PR
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 1 merged pull requests");
+      const passedPRs = mockedFilterSafeBranches.mock.calls[0][2] as Map<string, PullRequest>;
+      expect([...passedPRs.keys()]).toEqual(["feature-1"]);
+    });
+
+    it("should match a reused branch name to its most recently updated merged PR", async () => {
+      const branches = [createLocalBranch("deps", "new-sha")];
+      const newerPR = createPullRequest(20, "deps", "new-sha", "merge-sha-20");
+      const olderPR = createPullRequest(10, "deps", "old-sha", "merge-sha-10");
+
+      mockedGetLocalBranches.mockReturnValue(branches);
+      mockedGetCurrentBranch.mockReturnValue("main");
+      mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+      mockedFilterSafeBranches.mockReturnValue([]);
+
+      // The API returns PRs sorted by most recently updated first
+      const asyncGenerator = (async function*() {
+        yield newerPR;
+        yield olderPR;
+      })();
+      (mockOctokitPlus.getPullRequests as any).mockImplementation(() => asyncGenerator);
+
+      await pruneLocalBranchesCommand.handler!({ dryRun: true, _: [], $0: "ghouls" });
+
+      const passedPRs = mockedFilterSafeBranches.mock.calls[0][2] as Map<string, PullRequest>;
+      expect(passedPRs.get("deps")?.number).toBe(20);
     });
 
     it("should use progress bar when TTY is available", async () => {

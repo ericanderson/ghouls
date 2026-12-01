@@ -1,2 +1,5 @@
-onlyBuiltDependencies:
-  - dprint
+allowBuilds:
+  dprint: true
+  # Not needed: their binaries come from optional platform packages
+  esbuild: false
+  oxc-resolver: false

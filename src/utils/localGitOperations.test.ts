@@ -249,6 +249,26 @@ describe("localGitOperations", () => {
       });
     });
 
+    it("should treat a gone upstream like no upstream", () => {
+      // What git really does when the upstream's remote branch was deleted: exit 128, and echo the revision on stdout
+      mockedExecaSync.mockReturnValueOnce(createMockExecaResult({
+        stdout: "feature-branch@{upstream}",
+        stderr:
+          "fatal: ambiguous argument 'feature-branch@{upstream}': unknown revision or path not in the working tree.",
+        exitCode: 128,
+        failed: true,
+        command: "git rev-parse --abbrev-ref feature-branch@{upstream}",
+      }));
+
+      const result = getBranchStatus("feature-branch");
+
+      expect(mockedExecaSync).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({
+        ahead: 0,
+        behind: 0,
+      });
+    });
+
     it("should handle malformed rev-list output", () => {
       mockedExecaSync.mockReturnValueOnce(createMockExecaResult({
         stdout: "origin/feature-branch",

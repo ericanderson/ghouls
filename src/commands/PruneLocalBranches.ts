@@ -2,7 +2,7 @@ import inquirer from "inquirer";
 import ProgressBar from "progress";
 import type { CommandModule } from "yargs";
 import { OctokitPlus, PullRequest } from "../OctokitPlus.js";
-import { filterSafeBranches } from "../utils/branchSafetyChecks.js";
+import { filterSafeBranches, isPullRequestMerged } from "../utils/branchSafetyChecks.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import { deleteLocalBranch, getCurrentBranch, getLocalBranches, isGitRepository } from "../utils/localGitOperations.js";
@@ -264,8 +264,9 @@ class PruneLocalBranches {
     });
 
     for await (const pr of pullRequests) {
-      // Only include merged PRs
-      if (pr.merge_commit_sha) {
+      // Only include merged PRs (closed-but-unmerged PRs also carry a merge_commit_sha)
+      // PRs arrive most recently updated first; keep that one when a branch name was reused
+      if (isPullRequestMerged(pr) && !mergedPRs.has(pr.head.ref)) {
         mergedPRs.set(pr.head.ref, pr);
       }
     }

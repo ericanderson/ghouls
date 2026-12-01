@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PullRequest } from "../OctokitPlus.js";
-import { filterSafeBranches, isBranchSafeToDelete } from "./branchSafetyChecks.js";
+import {
+  filterSafeBranches,
+  getProtectedBranchReason,
+  isBranchSafeToDelete,
+  isPullRequestMerged,
+} from "./branchSafetyChecks.js";
 import type { LocalBranch } from "./localGitOperations.js";
 import { getBranchStatus } from "./localGitOperations.js";
 
@@ -50,6 +55,7 @@ describe("branchSafetyChecks", () => {
         },
       },
       merge_commit_sha: mergeCommitSha || null,
+      merged_at: mergeCommitSha ? "2024-01-01T00:00:00Z" : null,
     });
 
     describe("current branch checks", () => {
@@ -111,7 +117,7 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("feature/test", "abc123");
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main");
+        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
 
         expect(result).toEqual({ safe: true });
       });
@@ -165,7 +171,7 @@ describe("branchSafetyChecks", () => {
           const branch = createLocalBranch(branchName, "abc123");
           mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-          const result = isBranchSafeToDelete(branch, "main");
+          const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
 
           expect(result).toEqual({ safe: true });
         });
@@ -220,7 +226,7 @@ describe("branchSafetyChecks", () => {
           const branch = createLocalBranch(branchName, "abc123");
           mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-          const result = isBranchSafeToDelete(branch, "main");
+          const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
 
           expect(result).toEqual({ safe: true });
         });
@@ -270,7 +276,7 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("feature-branch", "abc123");
         mockedGetBranchStatus.mockReturnValue({ ahead: 2, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main");
+        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
 
         expect(result).toEqual({
           safe: false,
@@ -282,7 +288,7 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("feature-branch", "abc123");
         mockedGetBranchStatus.mockReturnValue({ ahead: 1, behind: 0 });
 
-        const result = isBranchSafeToDelete(branch, "main");
+        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
 
         expect(result).toEqual({
           safe: false,
@@ -294,18 +300,21 @@ describe("branchSafetyChecks", () => {
         const branch = createLocalBranch("feature-branch", "abc123");
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 2 });
 
-        const result = isBranchSafeToDelete(branch, "main");
+        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
 
         expect(result).toEqual({ safe: true });
       });
 
-      it("should allow deleting when branch status is null", () => {
+      it("should not allow deleting when branch status cannot be determined", () => {
         const branch = createLocalBranch("feature-branch", "abc123");
         mockedGetBranchStatus.mockReturnValue(null);
 
-        const result = isBranchSafeToDelete(branch, "main");
+        const result = isBranchSafeToDelete(branch, "main", createPullRequest("abc123", "merge-sha"));
 
-        expect(result).toEqual({ safe: true });
+        expect(result).toEqual({
+          safe: false,
+          reason: "could not determine upstream status",
+        });
       });
     });
 
@@ -398,14 +407,66 @@ describe("branchSafetyChecks", () => {
         expect(result).toEqual({ safe: true });
       });
 
-      it("should allow deletion without PR when all other checks pass", () => {
+      it("should not allow deletion without a merged PR, even when all other checks pass", () => {
         const branch = createLocalBranch("feature-branch", "abc123");
         mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
         const result = isBranchSafeToDelete(branch, "main");
 
-        expect(result).toEqual({ safe: true });
+        expect(result).toEqual({
+          safe: false,
+          reason: "no merged PR",
+        });
+        expect(mockedGetBranchStatus).not.toHaveBeenCalled();
       });
+
+      it("should not treat a closed-but-unmerged PR as merged even though it has a merge_commit_sha", () => {
+        const branch = createLocalBranch("feature-branch", "abc123");
+        // GitHub sets merge_commit_sha (a test merge) on PRs closed without merging; merged_at stays null
+        const pr = { ...createPullRequest("abc123", "test-merge-sha"), merged_at: null };
+        mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
+
+        const result = isBranchSafeToDelete(branch, "main", pr);
+
+        expect(result).toEqual({
+          safe: false,
+          reason: "PR was not merged",
+        });
+      });
+    });
+  });
+
+  describe("getProtectedBranchReason", () => {
+    it.each(["main", "MASTER", "develop", "prod"])("flags %s as a protected branch", name => {
+      expect(getProtectedBranchReason(name)).toBe("protected branch");
+    });
+
+    it.each(["release/v1.0.0", "release/2024/q1", "release-1.0", "hotfix/urgent", "hotfix/v1/urgent"])(
+      "flags %s as a release/hotfix branch",
+      name => {
+        expect(getProtectedBranchReason(name)).toBe("release/hotfix branch");
+      },
+    );
+
+    it.each(["feature/x", "releases/v1", "my-hotfix/urgent"])("does not flag %s", name => {
+      expect(getProtectedBranchReason(name)).toBeUndefined();
+    });
+  });
+
+  describe("isPullRequestMerged", () => {
+    const pr = (merged_at: string | null | undefined, merge_commit_sha: string | null) =>
+      ({ merged_at, merge_commit_sha }) as PullRequest;
+
+    it("is true when merged_at is set", () => {
+      expect(isPullRequestMerged(pr("2024-01-01T00:00:00Z", "abc"))).toBe(true);
+    });
+
+    it("is false for a closed-but-unmerged PR that still has a merge_commit_sha", () => {
+      expect(isPullRequestMerged(pr(null, "test-merge-sha"))).toBe(false);
+    });
+
+    it("is false when merged_at is missing", () => {
+      expect(isPullRequestMerged(pr(undefined, "abc"))).toBe(false);
     });
   });
 
@@ -442,6 +503,7 @@ describe("branchSafetyChecks", () => {
         },
       },
       merge_commit_sha: mergeCommitSha || null,
+      merged_at: mergeCommitSha ? "2024-01-01T00:00:00Z" : null,
     });
 
     it("should filter branches with safety checks", () => {
@@ -510,7 +572,7 @@ describe("branchSafetyChecks", () => {
       // Check feature-2 (no PR)
       expect(result[1]).toEqual({
         branch: branches[1],
-        safetyCheck: { safe: true },
+        safetyCheck: { safe: false, reason: "no merged PR" },
         matchingPR: undefined,
       });
     });
@@ -533,7 +595,7 @@ describe("branchSafetyChecks", () => {
       expect(result).toHaveLength(1);
       expect(result[0]).toEqual({
         branch: branches[0],
-        safetyCheck: { safe: true },
+        safetyCheck: { safe: false, reason: "no merged PR" },
         matchingPR: undefined,
       });
     });
@@ -597,15 +659,19 @@ describe("branchSafetyChecks", () => {
       });
     });
 
-    it("should call getBranchStatus for each branch", () => {
+    it("should call getBranchStatus for each branch with a matching merged PR", () => {
       const branches = [
         createLocalBranch("feature-1", "def456"),
         createLocalBranch("feature-2", "ghi789"),
       ];
+      const mergedPRs = new Map([
+        ["feature-1", createPullRequest("feature-1", "def456", "merge-sha-1")],
+        ["feature-2", createPullRequest("feature-2", "ghi789", "merge-sha-2")],
+      ]);
 
       mockedGetBranchStatus.mockReturnValue({ ahead: 0, behind: 0 });
 
-      filterSafeBranches(branches, "main", new Map());
+      filterSafeBranches(branches, "main", mergedPRs);
 
       expect(mockedGetBranchStatus).toHaveBeenCalledTimes(2);
       expect(mockedGetBranchStatus).toHaveBeenCalledWith("feature-1");

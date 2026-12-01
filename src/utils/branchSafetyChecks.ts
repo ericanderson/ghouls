@@ -6,6 +6,40 @@ export interface SafetyCheckResult {
   reason?: string;
 }
 
+const PROTECTED_BRANCHES = ["main", "master", "develop", "dev", "staging", "production", "prod"];
+
+const RELEASE_PATTERNS = [
+  /^release\//, // release/v1.0.0, release/1.0, etc.
+  /^release-/, // release-1.0, release-v1.0.0, etc.
+  /^hotfix\//, // hotfix/urgent-fix, hotfix/v1.0.1, etc.
+];
+
+/**
+ * Returns why a branch name must never be deleted, or undefined if the name itself is not protected.
+ * Shared by local and remote pruning.
+ */
+export function getProtectedBranchReason(branchName: string): string | undefined {
+  const branchLower = branchName.toLowerCase();
+
+  if (PROTECTED_BRANCHES.includes(branchLower)) {
+    return "protected branch";
+  }
+
+  if (RELEASE_PATTERNS.some(pattern => pattern.test(branchLower))) {
+    return "release/hotfix branch";
+  }
+
+  return undefined;
+}
+
+/**
+ * A PR counts as merged only when GitHub reports a merge time. `merge_commit_sha` is not enough:
+ * GitHub also sets it (to a test merge commit) on PRs that were closed without merging.
+ */
+export function isPullRequestMerged(pr: PullRequest): boolean {
+  return Boolean(pr.merged_at);
+}
+
 /**
  * Checks if a local branch is safe to delete based on various criteria
  */
@@ -22,51 +56,48 @@ export function isBranchSafeToDelete(
     };
   }
 
-  // Never delete main/master/develop branches
-  const protectedBranches = ["main", "master", "develop", "dev", "staging", "production", "prod"];
-  if (protectedBranches.includes(branch.name.toLowerCase())) {
+  // Never delete main/master/develop or release/hotfix branches
+  const protectedReason = getProtectedBranchReason(branch.name);
+  if (protectedReason) {
     return {
       safe: false,
-      reason: "protected branch",
+      reason: protectedReason,
     };
   }
 
-  // Never delete release or hotfix branches (pattern-based)
-  const branchLower = branch.name.toLowerCase();
-  const releasePatterns = [
-    /^release\//,          // release/v1.0.0, release/1.0, etc.
-    /^release-/,           // release-1.0, release-v1.0.0, etc.
-    /^hotfix\//,           // hotfix/urgent-fix, hotfix/v1.0.1, etc.
-  ];
-  
-  if (releasePatterns.some(pattern => pattern.test(branchLower))) {
+  // Only branches that belong to a merged PR are candidates
+  if (!matchingPR) {
     return {
       safe: false,
-      reason: "release/hotfix branch"
+      reason: "no merged PR",
     };
   }
 
-  // If we have a matching PR, verify the SHAs match
-  if (matchingPR) {
-    if (branch.sha !== matchingPR.head.sha) {
-      return {
-        safe: false,
-        reason: "SHA mismatch with PR head",
-      };
-    }
+  // The local branch must be exactly what was merged
+  if (branch.sha !== matchingPR.head.sha) {
+    return {
+      safe: false,
+      reason: "SHA mismatch with PR head",
+    };
+  }
 
-    // Additional check: ensure the PR was actually merged
-    if (!matchingPR.merge_commit_sha) {
-      return {
-        safe: false,
-        reason: "PR was not merged",
-      };
-    }
+  if (!isPullRequestMerged(matchingPR)) {
+    return {
+      safe: false,
+      reason: "PR was not merged",
+    };
   }
 
   // Check for unpushed commits
   const branchStatus = getBranchStatus(branch.name);
-  if (branchStatus && branchStatus.ahead > 0) {
+  if (!branchStatus) {
+    return {
+      safe: false,
+      reason: "could not determine upstream status",
+    };
+  }
+
+  if (branchStatus.ahead > 0) {
     return {
       safe: false,
       reason: `${branchStatus.ahead} unpushed commit${branchStatus.ahead === 1 ? "" : "s"}`,
