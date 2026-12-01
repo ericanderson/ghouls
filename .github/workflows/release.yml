@@ -13,6 +13,9 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    # Only main may deploy to this environment, and npm's trusted publisher requires it, so a workflow on any other
+    # branch can't publish to npm even though it can request an OIDC token
+    environment: npm-release
 
     steps:
       - name: Checkout code
