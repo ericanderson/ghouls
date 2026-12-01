@@ -113,6 +113,53 @@ describe("branchSafetyChecks", () => {
         expect(result).toEqual({ safe: false, reason: "no commits of its own" });
       });
 
+      describe("with no commits of its own, by how long since it was created or moved", () => {
+        const DAY = 24 * 60 * 60 * 1000;
+        const NOW = Date.UTC(2026, 11, 1);
+        const withReflog = (lastMoved: number | undefined) => ({
+          ...history(["abc123"], ["abc123"]),
+          lastMoved: vi.fn(() => lastMoved),
+          now: NOW,
+        });
+
+        it("keeps a branch created or moved in the last 7 days", () => {
+          const h = withReflog(NOW - 6 * DAY);
+          const result = isBranchSafeToDelete(
+            createLocalBranch("just-created", "abc123"),
+            "main",
+            undefined,
+            defaults,
+            h,
+          );
+          expect(result).toEqual({
+            safe: false,
+            reason: "no commits of its own, created or moved in the last 7 days",
+          });
+          expect(h.lastMoved).toHaveBeenCalledWith("just-created");
+        });
+
+        it("allows one that has not moved for 7 days", () => {
+          const h = withReflog(NOW - 7 * DAY);
+          expect(isBranchSafeToDelete(createLocalBranch("leftover", "abc123"), "main", undefined, defaults, h))
+            .toEqual({ safe: true, mergedInto: "origin/main" });
+        });
+
+        it("allows one whose reflog has expired", () => {
+          const h = withReflog(undefined);
+          expect(isBranchSafeToDelete(createLocalBranch("leftover", "abc123"), "main", undefined, defaults, h))
+            .toEqual({ safe: true, mergedInto: "origin/main" });
+        });
+
+        it("still keeps an idle one checked out in a worktree", () => {
+          const h = withReflog(undefined);
+          const branch = { ...createLocalBranch("leftover", "abc123"), worktreePath: "/wt" };
+          expect(isBranchSafeToDelete(branch, "main", undefined, defaults, h)).toEqual({
+            safe: false,
+            reason: "checked out in worktree /wt",
+          });
+        });
+      });
+
       it("keeps a branch with no PR that the default branch does not hold", () => {
         const branch = createLocalBranch("unmerged", "abc123");
 

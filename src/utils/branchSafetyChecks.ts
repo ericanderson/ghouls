@@ -94,17 +94,36 @@ export function isBranchSafeToDelete(
 
   if (history?.containedTips.has(branch.sha)) {
     // The default branch holds every commit of this branch. With no merged pull request, a tip on its first-parent
-    // line means a branch that was created from it and never got commits of its own: maybe one about to be worked on.
-    if (!matchingPR && history.firstParentLine.has(branch.sha)) {
+    // line means a branch that was created from it and never got commits of its own: maybe one someone just created
+    // to start work on. Only the name would be lost (the commit stays in main), so such a branch goes once it has not
+    // moved for a week.
+    if (!matchingPR && history.firstParentLine.has(branch.sha) && !hasBeenIdle(branch.name, history)) {
       return {
         safe: false,
-        reason: "no commits of its own",
+        reason: history.lastMoved
+          ? `no commits of its own, created or moved in the last ${IDLE_BRANCH_DAYS} days`
+          : "no commits of its own",
       };
     }
     return { safe: true, mergedInto: history.ref };
   }
 
   return (remote && checkRemoteCopy(branch, remote)) ?? byPullRequest;
+}
+
+/** A branch with no commits of its own may go once it has not been created or moved for this long */
+export const IDLE_BRANCH_DAYS = 7;
+
+/**
+ * Whether the branch's reflog shows no creation or move in the last week. A branch whose reflog has nothing (expired)
+ * counts as idle. Without reflog lookups in `history`, no branch counts as idle.
+ */
+function hasBeenIdle(branchName: string, history: DefaultBranchHistory): boolean {
+  if (!history.lastMoved || history.now === undefined) {
+    return false;
+  }
+  const lastMoved = history.lastMoved(branchName);
+  return lastMoved === undefined || history.now - lastMoved >= IDLE_BRANCH_DAYS * 24 * 60 * 60 * 1000;
 }
 
 /**
