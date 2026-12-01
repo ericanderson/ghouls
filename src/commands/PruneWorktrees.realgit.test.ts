@@ -112,7 +112,6 @@ const runGhouls = ({ dryRun = false, force = true, pullRequests = [], processes 
   ).perform();
 
 const stdout = () => logSpy.mock.calls.map((call: unknown[]) => call.join(" ")).join("\n");
-const stderr = () => errorSpy.mock.calls.map((call: unknown[]) => call.join(" ")).join("\n");
 const listedWorktrees = () =>
   git(clone, "worktree", "list", "--porcelain")
     .split("\n")
