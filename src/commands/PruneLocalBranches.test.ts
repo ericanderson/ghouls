@@ -14,7 +14,6 @@ import {
   getLocalBranches,
   isGitRepository,
   readDefaultBranchHistory,
-  readRemoteBranches,
 } from "../utils/localGitOperations.js";
 import type { LocalBranch } from "../utils/localGitOperations.js";
 import { PromptCancelledError } from "../utils/promptWithCancel.js";
@@ -45,7 +44,6 @@ const mockedIsGitRepository = vi.mocked(isGitRepository);
 const mockedGetBranchStatus = vi.mocked(getBranchStatus);
 const mockedFilterSafeBranches = vi.mocked(filterSafeBranches);
 const mockedReadDefaultBranchHistory = vi.mocked(readDefaultBranchHistory);
-const mockedReadRemoteBranches = vi.mocked(readRemoteBranches);
 const mockedLoadConfig = vi.mocked(loadConfig);
 const mockedInquirer = vi.mocked(inquirer);
 const mockedProgressBar = vi.mocked(ProgressBar);
@@ -658,7 +656,7 @@ describe("PruneLocalBranches", () => {
           expect.any(Map),
           expect.anything(),
           history,
-          undefined,
+          expect.objectContaining({ byHead: expect.any(Map) }),
         );
         expect(mockedForceDeleteBranchAtSha).toHaveBeenCalledWith("merged-locally", "abc123");
         // Forced only because HEAD doesn't hold it: not a squash or rebase merge
@@ -673,7 +671,7 @@ describe("PruneLocalBranches", () => {
         await pruneLocalBranchesCommand.handler!({ dryRun: true, force: false, _: [], $0: "ghouls" });
 
         expect(consoleLogSpy).toHaveBeenCalledWith(
-          "⚠️  git fetch origin failed: offline. Only branches of merged pull requests are checked.",
+          "⚠️  git fetch origin failed: offline. Branches are not compared with origin/main.",
         );
         expect(mockedFilterSafeBranches).toHaveBeenCalledWith(
           expect.any(Array),
@@ -681,54 +679,42 @@ describe("PruneLocalBranches", () => {
           expect.any(Map),
           expect.anything(),
           undefined,
-          undefined,
+          expect.objectContaining({ byHead: expect.any(Map) }),
         );
       });
     });
 
-    describe("branches a branch on origin still holds", () => {
-      const setUp = () => {
-        const branches = [createLocalBranch("abandoned", "abc123")];
+    describe("branches a pull request closed without merging still holds", () => {
+      it("collects closed-unmerged PR heads and open PRs from GitHub, and labels the deletion with the PR", async () => {
+        const branches = [createLocalBranch("bsky", "abc123")];
         mockedGetLocalBranches.mockReturnValue(branches);
         mockedGetCurrentBranch.mockReturnValue("main");
         mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+        const closedUnmerged = createPullRequest(93, "feat/synology-snapshot", "abc123");
+        const merged = createPullRequest(94, "feat/merged", "def456", "merge-sha");
         const openPR = createPullRequest(9, "in-review", "fff999");
         (mockOctokitPlus.getPullRequests as any).mockImplementation((params: { state: string }) =>
           (async function*() {
             if (params.state === "open") {
               yield openPR;
+            } else {
+              yield closedUnmerged;
+              yield merged;
             }
           })()
         );
-        return branches;
-      };
-
-      it("reads origin's branches and open PRs, and labels the deletion with the branch that keeps it", async () => {
-        const branches = setUp();
-        mockedReadRemoteBranches.mockReturnValue(new Map([["abandoned", "abc123"]]));
         mockedFilterSafeBranches.mockReturnValue([
-          { branch: branches[0], safetyCheck: { safe: true, keptOn: "origin/abandoned" } },
+          { branch: branches[0], safetyCheck: { safe: true, keptIn: "closed PR #93" } },
         ]);
 
         await pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" });
 
-        const remote = mockedFilterSafeBranches.mock.calls[0][5]!;
-        expect(remote.branches).toEqual(new Map([["abandoned", "abc123"]]));
-        expect(remote.openPullRequests).toEqual(new Map([["in-review", 9]]));
-        expect(consoleLogSpy).toHaveBeenCalledWith("  💀 Deleted: abandoned (kept on origin/abandoned)");
-      });
-
-      it("warns and skips the rule when origin can't be listed", async () => {
-        setUp();
-        mockedReadRemoteBranches.mockReturnValue({ error: "git ls-remote origin failed: offline" });
-        mockedFilterSafeBranches.mockReturnValue([]);
-
-        await pruneLocalBranchesCommand.handler!({ dryRun: true, force: false, _: [], $0: "ghouls" });
-
-        expect(consoleLogSpy).toHaveBeenCalledWith(
-          "⚠️  git ls-remote origin failed: offline. Branches are not compared with origin's.",
-        );
-        expect(mockedFilterSafeBranches.mock.calls[0][5]).toBeUndefined();
+        const [, , mergedPRs, , , backups] = mockedFilterSafeBranches.mock.calls[0];
+        expect([...mergedPRs.keys()]).toEqual(["feat/merged"]);
+        expect(backups!.byHead).toEqual(new Map([["abc123", 93]]));
+        expect(backups!.byBranch).toEqual(new Map([["feat/synology-snapshot", { number: 93, sha: "abc123" }]]));
+        expect(backups!.openPullRequests).toEqual(new Map([["in-review", 9]]));
+        expect(consoleLogSpy).toHaveBeenCalledWith("  💀 Deleted: bsky (kept in closed PR #93)");
       });
     });
 

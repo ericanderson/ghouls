@@ -11,7 +11,6 @@ import {
   getLocalBranches,
   isAncestorCommit,
   readDefaultBranchHistory,
-  readRemoteBranches,
 } from "./localGitOperations.js";
 
 // Real git in throwaway repositories: a bare "origin", an "upstream" clone where merges land, and the user's clone.
@@ -148,37 +147,33 @@ describe("branches origin's default branch already holds, with real git", () => 
     expect(result).toHaveProperty("error");
   });
 
-  it("deletes a branch origin still has, but not one whose branch on origin is gone behind a stale ref", () => {
-    // Pushed, never merged (a PR closed without merging)
+  it("deletes a branch a closed PR still holds, and keeps one that only a branch on origin holds", () => {
+    // The PR for "abandoned" was closed without merging after one more commit was pushed: the local copy is behind it
     git(clone, "switch", "-q", "-c", "abandoned", "main");
     commitFile(clone, "abandoned.txt");
-    git(clone, "push", "-q", "origin", "abandoned");
-    // Pushed, then deleted on origin by someone else; the clone still has a stale origin/deleted-upstream ref
-    git(clone, "switch", "-q", "-c", "deleted-upstream", "main");
-    commitFile(clone, "deleted.txt");
-    git(clone, "push", "-q", "origin", "deleted-upstream");
-    git(upstream, "push", "-q", "origin", "--delete", "deleted-upstream");
+    git(clone, "branch", "abandoned-ahead", "abandoned");
+    git(clone, "switch", "-q", "abandoned-ahead");
+    const prHead = commitFile(clone, "more.txt");
+    // Pushed, but no PR: only a branch on origin holds it, which anyone can delete
+    git(clone, "switch", "-q", "-c", "pushed-only", "main");
+    commitFile(clone, "pushed.txt");
+    git(clone, "push", "-q", "origin", "pushed-only");
     git(clone, "switch", "-q", "main");
-    expect(git(clone, "branch", "-r", "--list", "origin/deleted-upstream")).toContain("origin/deleted-upstream");
 
-    const branches = readRemoteBranches();
-    if ("error" in branches) {
-      throw new Error(branches.error);
-    }
-    const remote = { branches, openPullRequests: new Map<string, number>(), isAncestor: isAncestorCommit };
+    const backups = {
+      byHead: new Map([[prHead, 124]]),
+      byBranch: new Map([["abandoned", { number: 124, sha: prHead }]]),
+      openPullRequests: new Map<string, number>(),
+      isAncestor: isAncestorCommit,
+    };
     const result = Object.fromEntries(
-      filterSafeBranches(getLocalBranches(), "main", new Map(), getEffectiveConfig(), read(), remote).map(
+      filterSafeBranches(getLocalBranches(), "main", new Map(), getEffectiveConfig(), read(), backups).map(
         ({ branch, safetyCheck }) => [branch.name, safetyCheck],
       ),
     );
 
-    expect(result.abandoned).toEqual({ safe: true, keptOn: "origin/abandoned" });
-    expect(result["deleted-upstream"]).toEqual({ safe: false, reason: "no merged PR" });
-  });
-
-  it("reports why it can't list origin's branches", () => {
-    git(clone, "remote", "set-url", "origin", join(root, "missing.git"));
-
-    expect(readRemoteBranches()).toHaveProperty("error");
+    expect(result.abandoned).toEqual({ safe: true, keptIn: "closed PR #124" });
+    expect(result["abandoned-ahead"]).toEqual({ safe: true, keptIn: "closed PR #124" });
+    expect(result["pushed-only"]).toEqual({ safe: false, reason: "no merged PR" });
   });
 });

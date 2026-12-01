@@ -8,8 +8,8 @@ export interface SafetyCheckResult {
   reason?: string;
   /** Set when the branch is safe because the default branch already holds all of it, e.g. "origin/main" */
   mergedInto?: string;
-  /** Set when the branch is safe because a branch on origin still holds all of it, e.g. "origin/feat/x" */
-  keptOn?: string;
+  /** Set when the branch is safe because a pull request closed without merging holds all of it, e.g. "closed PR #93" */
+  keptIn?: string;
 }
 
 /**
@@ -52,7 +52,8 @@ export function isPullRequestMerged(pr: PullRequest): boolean {
  * - `history` is given and the default branch on origin already contains its tip, so nothing only the branch holds
  *   can be lost (the test `git branch -d` uses). A branch with no merged pull request must also have commits of its
  *   own: one whose tip is on the default branch's first-parent line, such as one just created from main, is kept; or
- * - `remote` is given and a branch on origin holds all of it, with no open pull request (see `checkRemoteCopy`).
+ * - `backups` is given and a pull request closed without merging holds all of it, with no open pull request (see
+ *   `checkClosedPullRequestBackup`).
  */
 export function isBranchSafeToDelete(
   branch: LocalBranch,
@@ -60,7 +61,7 @@ export function isBranchSafeToDelete(
   matchingPR: PullRequest | undefined,
   config: EffectiveConfig,
   history?: DefaultBranchHistory,
-  remote?: RemoteCopies,
+  backups?: ClosedPullRequestBackups,
 ): SafetyCheckResult {
   // Never delete the current branch
   if (branch.isCurrent || branch.name === currentBranch) {
@@ -108,7 +109,7 @@ export function isBranchSafeToDelete(
     return { safe: true, mergedInto: history.ref };
   }
 
-  return (remote && checkRemoteCopy(branch, remote)) ?? byPullRequest;
+  return (backups && checkClosedPullRequestBackup(branch, backups)) ?? byPullRequest;
 }
 
 /** A branch with no commits of its own may go once it has not been created or moved for this long */
@@ -127,42 +128,44 @@ function hasBeenIdle(branchName: string, history: DefaultBranchHistory): boolean
 }
 
 /**
- * The branches on origin, read with `git ls-remote` after a fetch, and the open pull requests, so a local branch that
- * origin still holds can go.
+ * Pull requests closed without merging, and the open ones, so a local branch that a closed pull request still holds can
+ * go. GitHub keeps a pull request's commits under the pull request (`refs/pull/<n>/head`) after its branch is deleted,
+ * so unlike a branch on origin, which anyone can delete later, this copy lasts.
  */
-export interface RemoteCopies {
-  /** origin's branches: name to commit */
-  branches: Map<string, string>;
+export interface ClosedPullRequestBackups {
+  /** Head commits of pull requests closed without merging: commit to PR number */
+  byHead: Map<string, number>;
+  /** The most recently updated closed, unmerged pull request per head branch name */
+  byBranch: Map<string, { number: number; sha: string }>;
   /** Branch names with an open pull request: name to PR number */
   openPullRequests: Map<string, number>;
-  /** Whether `sha` is an ancestor of, or the same as, `remoteSha` */
-  isAncestor(sha: string, remoteSha: string): boolean;
+  /** Whether `sha` is an ancestor of, or the same as, `other` */
+  isAncestor(sha: string, other: string): boolean;
 }
 
 /**
- * The remote-copy rule: a branch on origin holds every commit of this branch (its same-named branch has this commit or
- * a descendant of it, or any branch is at exactly this commit). Deleting the local copy then loses nothing. A branch
- * with an open pull request, under either name, is kept: someone is working on it.
- * Returns undefined when no branch on origin holds it.
+ * The closed-PR rule: a pull request closed without merging holds every commit of this branch. Either the branch is at
+ * exactly some closed pull request's head, or it is behind the head of the closed pull request for its own name.
+ * Deleting the local copy then loses nothing: the work stays reachable from that pull request. A branch with an open
+ * pull request is kept: someone is working on it. Returns undefined when no closed pull request holds it.
  */
-function checkRemoteCopy(branch: LocalBranch, remote: RemoteCopies): SafetyCheckResult | undefined {
-  let holder: string | undefined;
-
-  const sameName = remote.branches.get(branch.name);
-  if (sameName === branch.sha || (sameName && remote.isAncestor(branch.sha, sameName))) {
-    holder = branch.name;
-  } else {
-    holder = [...remote.branches]
-      .filter(([, sha]) => sha === branch.sha)
-      .map(([name]) => name)
-      .sort()[0];
+function checkClosedPullRequestBackup(
+  branch: LocalBranch,
+  backups: ClosedPullRequestBackups,
+): SafetyCheckResult | undefined {
+  let holder = backups.byHead.get(branch.sha);
+  if (holder === undefined) {
+    const sameName = backups.byBranch.get(branch.name);
+    if (sameName && backups.isAncestor(branch.sha, sameName.sha)) {
+      holder = sameName.number;
+    }
   }
 
-  if (!holder) {
+  if (holder === undefined) {
     return undefined;
   }
 
-  const openPR = remote.openPullRequests.get(branch.name) ?? remote.openPullRequests.get(holder);
+  const openPR = backups.openPullRequests.get(branch.name);
   if (openPR !== undefined) {
     return {
       safe: false,
@@ -170,7 +173,7 @@ function checkRemoteCopy(branch: LocalBranch, remote: RemoteCopies): SafetyCheck
     };
   }
 
-  return { safe: true, keptOn: `origin/${holder}` };
+  return { safe: true, keptIn: `closed PR #${holder}` };
 }
 
 /**
@@ -227,11 +230,11 @@ export function filterSafeBranches(
   mergedPRs: Map<string, PullRequest>,
   config: EffectiveConfig,
   history?: DefaultBranchHistory,
-  remote?: RemoteCopies,
+  backups?: ClosedPullRequestBackups,
 ): Array<{ branch: LocalBranch; safetyCheck: SafetyCheckResult; matchingPR?: PullRequest }> {
   return branches.map(branch => {
     const matchingPR = mergedPRs.get(branch.name);
-    const safetyCheck = isBranchSafeToDelete(branch, currentBranch, matchingPR, config, history, remote);
+    const safetyCheck = isBranchSafeToDelete(branch, currentBranch, matchingPR, config, history, backups);
 
     return {
       branch,

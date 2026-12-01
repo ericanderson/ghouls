@@ -241,87 +241,62 @@ describe("branchSafetyChecks", () => {
       });
     });
 
-    describe("branches a branch on origin still holds", () => {
-      const remote = (
-        branches: Record<string, string>,
-        { open = {} as Record<string, number>, ancestors = [] as Array<[string, string]> } = {},
+    describe("branches a pull request closed without merging still holds", () => {
+      const backups = (
+        {
+          heads = {} as Record<string, number>,
+          branches = {} as Record<string, { number: number; sha: string }>,
+          open = {} as Record<string, number>,
+          ancestors = [] as Array<[string, string]>,
+        } = {},
       ) => ({
-        branches: new Map(Object.entries(branches)),
+        byHead: new Map(Object.entries(heads)),
+        byBranch: new Map(Object.entries(branches)),
         openPullRequests: new Map(Object.entries(open)),
         isAncestor: vi.fn((sha: string, other: string) => ancestors.some(([a, b]) => a === sha && b === other)),
       });
+      const check = (branch: LocalBranch, b: ReturnType<typeof backups>) =>
+        isBranchSafeToDelete(branch, "main", undefined, defaults, undefined, b);
 
-      it("allows a branch whose same-named branch on origin is at the same commit", () => {
-        const result = isBranchSafeToDelete(
-          createLocalBranch("abandoned", "abc123"),
-          "main",
-          undefined,
-          defaults,
-          undefined,
-          remote({ abandoned: "abc123" }),
-        );
-        expect(result).toEqual({ safe: true, keptOn: "origin/abandoned" });
+      it("allows a branch at exactly a closed PR's head, whatever the PR's branch was called", () => {
+        expect(check(createLocalBranch("bsky", "abc123"), backups({ heads: { abc123: 93 } }))).toEqual({
+          safe: true,
+          keptIn: "closed PR #93",
+        });
       });
 
-      it("allows a branch behind its same-named branch on origin", () => {
-        const r = remote({ abandoned: "def456" }, { ancestors: [["abc123", "def456"]] });
-        const result = isBranchSafeToDelete(
-          createLocalBranch("abandoned", "abc123"),
-          "main",
-          undefined,
-          defaults,
-          undefined,
-          r,
-        );
-        expect(result).toEqual({ safe: true, keptOn: "origin/abandoned" });
-        expect(r.isAncestor).toHaveBeenCalledWith("abc123", "def456");
+      it("allows a branch behind the head of the closed PR for its own name", () => {
+        const b = backups({
+          branches: { abandoned: { number: 124, sha: "def456" } },
+          ancestors: [["abc123", "def456"]],
+        });
+        expect(check(createLocalBranch("abandoned", "abc123"), b)).toEqual({ safe: true, keptIn: "closed PR #124" });
+        expect(b.isAncestor).toHaveBeenCalledWith("abc123", "def456");
       });
 
-      it("allows a branch at exactly the commit of a differently named branch on origin", () => {
-        const result = isBranchSafeToDelete(
-          createLocalBranch("bsky", "abc123"),
-          "main",
-          undefined,
-          defaults,
-          undefined,
-          remote({ "feat/synology-snapshot": "abc123", other: "zzz" }),
-        );
-        expect(result).toEqual({ safe: true, keptOn: "origin/feat/synology-snapshot" });
+      it("keeps a branch ahead of its closed PR's head, which holds only part of it", () => {
+        const b = backups({ branches: { abandoned: { number: 124, sha: "older" } } });
+        expect(check(createLocalBranch("abandoned", "abc123"), b)).toEqual({ safe: false, reason: "no merged PR" });
       });
 
-      it("keeps a branch ahead of its branch on origin, which holds only part of it", () => {
-        const result = isBranchSafeToDelete(
-          createLocalBranch("ahead", "abc123"),
-          "main",
-          undefined,
-          defaults,
-          undefined,
-          remote({ ahead: "older" }),
-        );
-        expect(result).toEqual({ safe: false, reason: "no merged PR" });
+      it("keeps a branch only a branch on origin holds, with no closed PR", () => {
+        expect(check(createLocalBranch("pushed", "abc123"), backups())).toEqual({
+          safe: false,
+          reason: "no merged PR",
+        });
       });
 
-      it.each([
-        ["the local name", "abandoned"],
-        ["the name on origin", "feat/x"],
-      ])("keeps a branch with an open PR under %s", (_, prBranch) => {
-        const result = isBranchSafeToDelete(
-          createLocalBranch("abandoned", "abc123"),
-          "main",
-          undefined,
-          defaults,
-          undefined,
-          remote({ "feat/x": "abc123" }, { open: { [prBranch]: 12 } }),
-        );
-        expect(result).toEqual({ safe: false, reason: "PR #12 is open" });
+      it("keeps a branch with an open PR", () => {
+        const b = backups({ heads: { abc123: 93 }, open: { abandoned: 12 } });
+        expect(check(createLocalBranch("abandoned", "abc123"), b)).toEqual({ safe: false, reason: "PR #12 is open" });
       });
 
       it("never overrides the current, protected or worktree checks", () => {
-        const r = remote({ x: "abc123", develop: "abc123" });
-        expect(isBranchSafeToDelete(createLocalBranch("x", "abc123", true), "x", undefined, defaults, undefined, r))
+        const b = backups({ heads: { abc123: 93 } });
+        expect(isBranchSafeToDelete(createLocalBranch("x", "abc123", true), "x", undefined, defaults, undefined, b))
           .toEqual({ safe: false, reason: "current branch" });
         expect(
-          isBranchSafeToDelete(createLocalBranch("develop", "abc123"), "main", undefined, defaults, undefined, r),
+          isBranchSafeToDelete(createLocalBranch("develop", "abc123"), "main", undefined, defaults, undefined, b),
         ).toEqual({ safe: false, reason: "protected branch" });
         expect(
           isBranchSafeToDelete(
@@ -330,7 +305,7 @@ describe("branchSafetyChecks", () => {
             undefined,
             defaults,
             undefined,
-            r,
+            b,
           ),
         ).toEqual({ safe: false, reason: "checked out in worktree /wt" });
       });
@@ -347,7 +322,7 @@ describe("branchSafetyChecks", () => {
           undefined,
           defaults,
           history,
-          remote({ fresh: "abc123" }),
+          backups({ heads: { abc123: 93 } }),
         );
         expect(result).toEqual({ safe: false, reason: "no commits of its own" });
       });
