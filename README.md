@@ -95,6 +95,15 @@ For other platforms and more installation options, visit: https://cli.github.com
 
 # Commands
 
+## Output Modes
+
+Ghouls supports two output modes to suit different use cases:
+
+- **Default mode**: Shows what matters - which branches can be deleted, which local branches are skipped and why, each deletion, errors, and a summary that states how many branches were deleted and how many failed. Ideal for scripts and everyday use.
+- **Verbose mode** (`-v` or `--verbose`): Adds scanning detail (how many branches and merged pull requests were checked) and, when run in a terminal, a progress bar. Useful for debugging or understanding what the tool is doing.
+
+All commands support both output modes. Errors and skip reasons are always shown, never only in verbose mode. Errors are written to stderr; everything else goes to stdout.
+
 ## Delete remote branches
 
 Safely deletes remote branches that have been merged via pull requests. Protected branches (see [Configuration](#configuration)) are never deleted.
@@ -103,6 +112,14 @@ Run from within a git repository (auto-detects repo):
 
 ```bash
 ghouls remote --dry-run
+```
+
+For detailed output including progress information, use the verbose flag:
+
+```bash
+ghouls remote --dry-run --verbose
+# or
+ghouls remote --dry-run -v
 ```
 
 The auto-detection feature works with both github.com and GitHub Enterprise repositories, automatically detecting the repository owner/name from the remote URL.
@@ -117,13 +134,19 @@ ghouls remote --dry-run myorg/myrepo
 
 Without `--dry-run` or `--force`, `ghouls remote` lists the branches it can delete, all selected, so you can untick any you want to keep before confirming with **Enter**. Press **Escape** to cancel instead: nothing is deleted and ghouls exits with status 0. **Ctrl+C** also deletes nothing, and exits with status 130. The selection needs a terminal: when stdin is not one (a script or CI), ghouls stops with an error unless you pass `--dry-run` or `--force`.
 
+### Example Output
+
 ```
-$ ghouls remote myorg/myrepo
-#1871 - Deleting remote: heads/fix/fe-nits
-#1821 - Deleting remote: heads/fix/collaborator-search
-#1799 - Deleting remote: heads/fix-yarn-for-1.24
-#1758 - Skipping remote: heads/ml/search-polish (mismatched refs)
-...
+$ ghouls remote --dry-run myorg/myrepo
+Found 3 remote branches that can be safely deleted.
+
+Would delete 3 remote branches:
+  [DRY RUN] Would delete: heads/fix/fe-nits (PR #1871)
+  [DRY RUN] Would delete: heads/fix/collaborator-search (PR #1821)
+  [DRY RUN] Would delete: heads/fix-yarn-for-1.24 (PR #1799)
+
+Summary:
+  Would delete: 3 remote branches
 ```
 
 ## Delete local branches
@@ -134,6 +157,14 @@ Run from within a git repository (auto-detects repo):
 
 ```bash
 ghouls local --dry-run
+```
+
+For detailed output including progress information, use the verbose flag:
+
+```bash
+ghouls local --dry-run --verbose
+# or
+ghouls local --dry-run -v
 ```
 
 Or specify a repository explicitly:
@@ -163,30 +194,59 @@ The `local` command includes several safety checks to prevent accidental deletio
 
 ```
 $ ghouls local --dry-run
-
-Scanning for local branches that can be safely deleted...
-Found 15 local branches
-Fetching merged pull requests from GitHub...
-Found 42 merged pull requests
-
-Branch Analysis:
-  Safe to delete: 3
-  Unsafe to delete: 12
-
-Skipping unsafe branches:
+Found 3 local branches that can be safely deleted.
+Skipping 4 unsafe branches:
   - main (protected branch)
   - feature/wip-work (2 unpushed commits)
   - fix/critical-bug (current branch)
   - fix/emergency (SHA mismatch with PR head)
 
-Would delete 3 branches:
-[DRY RUN] Would delete: feature/user-auth (#123)
-[DRY RUN] Would delete: fix/typo-fix (#124)
-[DRY RUN] Would delete: refactor/cleanup (#125)
+Would delete 3 local branches:
+  [DRY RUN] Would delete: feature/user-auth (#123)
+  [DRY RUN] Would delete: fix/typo-fix (#124)
+  [DRY RUN] Would delete: refactor/cleanup (#125)
 
 Summary:
-  Would delete: 3 branches
-  Skipped (unsafe): 12
+  Would delete: 3 local branches
+  Skipped (unsafe): 4
+```
+
+When nothing can be deleted, the skipped branches and their reasons are still listed:
+
+```
+$ ghouls local
+No local branches are safe to delete.
+Skipping 2 unsafe branches:
+  - main (current branch)
+  - feature/wip-work (2 unpushed commits)
+```
+
+With `--verbose`, the output starts with the scanning detail:
+
+```
+$ ghouls local --dry-run --verbose
+Scanning for local branches that can be safely deleted...
+Found 7 local branches
+Fetching merged pull requests from GitHub...
+Found 42 merged pull requests
+Found 3 local branches that can be safely deleted.
+...
+```
+
+If a branch cannot be deleted, the error is printed (to stderr) and the summary counts the failure:
+
+```
+$ ghouls local --force
+Found 2 local branches that can be safely deleted.
+
+Deleting 2 local branches:
+  Error deleting feature/user-auth: <error from git>
+  Deleted: fix/typo-fix (#124)
+
+Summary:
+  Successfully deleted: 1 local branch
+  Failed to delete: 1 local branch (see errors above)
+  Skipped (unsafe): 0
 ```
 
 ## Delete both remote and local branches
@@ -197,6 +257,14 @@ Run from within a git repository (auto-detects repo):
 
 ```bash
 ghouls all --dry-run
+```
+
+For detailed output including progress information, use the verbose flag:
+
+```bash
+ghouls all --dry-run --verbose
+# or
+ghouls all --dry-run -v
 ```
 
 Or specify a repository explicitly:
@@ -221,31 +289,35 @@ Even if one phase encounters errors, the command will continue with the next pha
 ### Example Output
 
 ```
-$ ghouls all
-
+$ ghouls all --force
 🚀 Starting combined branch cleanup...
 
 === Phase 1: Remote Branch Cleanup ===
-Scanning for remote branches that can be safely deleted...
-Found 5 branches that can be deleted.
-Deleted: heads/feature/old-feature (PR #101)
-Deleted: heads/fix/bug-123 (PR #102)
-...
+Found 2 remote branches that can be safely deleted.
+
+Deleting 2 remote branches:
+  Deleted: heads/feature/old-feature (PR #101)
+  Deleted: heads/fix/bug-123 (PR #102)
+
+Summary:
+  Successfully deleted: 2 remote branches
 
 === Phase 2: Local Branch Cleanup ===
-Scanning for local branches that can be safely deleted...
-Found 8 local branches
-Branch Analysis:
-  Safe to delete: 3
-  Unsafe to delete: 5
-Deleted: feature/old-feature (#101)
-Deleted: fix/bug-123 (#102)
-...
+Found 2 local branches that can be safely deleted.
+Skipping 1 unsafe branch:
+  - main (current branch)
+
+Deleting 2 local branches:
+  Deleted: feature/old-feature (#101)
+  Deleted: fix/bug-123 (#102)
+
+Summary:
+  Successfully deleted: 2 local branches
+  Skipped (unsafe): 1
 
 === Combined Cleanup Summary ===
 Remote cleanup: ✅ Success
 Local cleanup: ✅ Success
-
 ✅ All cleanup operations completed successfully!
 ```
 

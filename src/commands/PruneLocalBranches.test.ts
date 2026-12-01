@@ -1,4 +1,5 @@
 import inquirer from "inquirer";
+import ProgressBar from "progress";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OctokitPlus, PullRequest } from "../OctokitPlus.js";
 import { filterSafeBranches } from "../utils/branchSafetyChecks.js";
@@ -41,6 +42,7 @@ const mockedGetBranchStatus = vi.mocked(getBranchStatus);
 const mockedFilterSafeBranches = vi.mocked(filterSafeBranches);
 const mockedLoadConfig = vi.mocked(loadConfig);
 const mockedInquirer = vi.mocked(inquirer);
+const mockedProgressBar = vi.mocked(ProgressBar);
 
 describe("PruneLocalBranches", () => {
   let mockOctokitPlus: OctokitPlus;
@@ -155,6 +157,7 @@ describe("PruneLocalBranches", () => {
       expect(mockYargs.env).toHaveBeenCalled();
       expect(mockYargs.option).toHaveBeenCalledWith("dry-run", expect.any(Object));
       expect(mockYargs.option).toHaveBeenCalledWith("force", expect.any(Object));
+      expect(mockYargs.option).toHaveBeenCalledWith("verbose", expect.objectContaining({ alias: "v" }));
       expect(mockYargs.positional).toHaveBeenCalledWith("repo", expect.any(Object));
     });
   });
@@ -365,8 +368,37 @@ describe("PruneLocalBranches", () => {
 
       await pruneLocalBranchesCommand.handler!({ dryRun: false, _: [], $0: "ghouls" });
 
-      expect(consoleLogSpy).toHaveBeenCalledWith("\nNo branches are safe to delete.");
-      expect(consoleLogSpy).toHaveBeenCalledWith("\nSkipping unsafe branches:");
+      // Skip reasons are shown by default, without --verbose
+      expect(consoleLogSpy).toHaveBeenCalledWith("No local branches are safe to delete.");
+      expect(consoleLogSpy).toHaveBeenCalledWith("Skipping 2 unsafe branches:");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  - main (current branch)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  - develop (protected branch)");
+      // Scanning progress is verbose-only
+      expect(consoleLogSpy).not.toHaveBeenCalledWith("Scanning for local branches that can be safely deleted...");
+      expect(consoleLogSpy).not.toHaveBeenCalledWith("Found 2 local branches");
+    });
+
+    it("should add scanning detail to the skip reasons in verbose mode when no branch is safe", async () => {
+      const branches = [
+        createLocalBranch("main", "abc123", true),
+        createLocalBranch("develop", "def456"),
+      ];
+      mockedGetLocalBranches.mockReturnValue(branches);
+      mockedGetCurrentBranch.mockReturnValue("main");
+      mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+      mockedFilterSafeBranches.mockReturnValue([
+        { branch: branches[0], safetyCheck: { safe: false, reason: "current branch" }, matchingPR: undefined },
+        { branch: branches[1], safetyCheck: { safe: false, reason: "protected branch" }, matchingPR: undefined },
+      ]);
+      (mockOctokitPlus.getPullRequests as any).mockImplementation(() => (async function*() {})());
+
+      await pruneLocalBranchesCommand.handler!({ dryRun: false, verbose: true, _: [], $0: "ghouls" });
+
+      expect(consoleLogSpy).toHaveBeenCalledWith("Scanning for local branches that can be safely deleted...");
+      expect(consoleLogSpy).toHaveBeenCalledWith("Found 2 local branches");
+      expect(consoleLogSpy).toHaveBeenCalledWith("Found 0 merged pull requests");
+      expect(consoleLogSpy).toHaveBeenCalledWith("No local branches are safe to delete.");
+      expect(consoleLogSpy).toHaveBeenCalledWith("Skipping 2 unsafe branches:");
       expect(consoleLogSpy).toHaveBeenCalledWith("  - main (current branch)");
       expect(consoleLogSpy).toHaveBeenCalledWith("  - develop (protected branch)");
     });
@@ -398,8 +430,13 @@ describe("PruneLocalBranches", () => {
 
       expect(mockedDeleteLocalBranch).toHaveBeenCalledWith("feature-1");
       expect(mockedDeleteLocalBranch).toHaveBeenCalledWith("feature-2");
-      expect(consoleLogSpy).toHaveBeenCalledWith("Deleted: feature-1 (#1)");
-      expect(consoleLogSpy).toHaveBeenCalledWith("Deleted: feature-2 (#2)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("Found 2 local branches that can be safely deleted.");
+      expect(consoleLogSpy).toHaveBeenCalledWith("\nDeleting 2 local branches:");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: feature-1 (#1)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: feature-2 (#2)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 2 local branches");
+      expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("Failed to delete"));
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
 
     it("should simulate deletion in dry-run mode", async () => {
@@ -423,8 +460,9 @@ describe("PruneLocalBranches", () => {
       await pruneLocalBranchesCommand.handler!({ dryRun: true, _: [], $0: "ghouls" });
 
       expect(mockedDeleteLocalBranch).not.toHaveBeenCalled();
-      expect(consoleLogSpy).toHaveBeenCalledWith("[DRY RUN] Would delete: feature-1 (#1)");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Would delete: 1 branch");
+      expect(consoleLogSpy).toHaveBeenCalledWith("\nWould delete 1 local branch:");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  [DRY RUN] Would delete: feature-1 (#1)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Would delete: 1 local branch");
     });
 
     it("should skip branches without matching PRs", async () => {
@@ -448,7 +486,7 @@ describe("PruneLocalBranches", () => {
 
       expect(mockedDeleteLocalBranch).not.toHaveBeenCalled();
       expect(consoleLogSpy).toHaveBeenCalledWith("  - feature-no-pr (no merged PR)");
-      expect(consoleLogSpy).toHaveBeenCalledWith("\nNo branches are safe to delete.");
+      expect(consoleLogSpy).toHaveBeenCalledWith("No local branches are safe to delete.");
     });
 
     it("should handle deletion errors", async () => {
@@ -476,12 +514,47 @@ describe("PruneLocalBranches", () => {
 
       await pruneLocalBranchesCommand.handler!({ dryRun: false, _: [], $0: "ghouls" });
 
-      expect(consoleLogSpy).toHaveBeenCalledWith("Error deleting feature-1: Git deletion failed");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 0 branches");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Errors: 1");
+      // The error goes to stderr by default, without --verbose; the summary states the failure on stdout
+      expect(consoleErrorSpy).toHaveBeenCalledWith("  Error deleting feature-1: Git deletion failed");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 0 local branches");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Failed to delete: 1 local branch (see errors above)");
+      expect(consoleLogSpy).not.toHaveBeenCalledWith("Scanning for local branches that can be safely deleted...");
     });
 
-    it("should display progress information", async () => {
+    it("should report deletion errors the same way in verbose mode", async () => {
+      const branches = [createLocalBranch("feature-1", "abc123"), createLocalBranch("feature-2", "def456")];
+      const pr1 = createPullRequest(1, "feature-1", "abc123", "merge-sha-1");
+      const pr2 = createPullRequest(2, "feature-2", "def456", "merge-sha-2");
+
+      mockedGetLocalBranches.mockReturnValue(branches);
+      mockedGetCurrentBranch.mockReturnValue("main");
+      mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+      mockedFilterSafeBranches.mockReturnValue([
+        { branch: branches[0], safetyCheck: { safe: true }, matchingPR: pr1 },
+        { branch: branches[1], safetyCheck: { safe: true }, matchingPR: pr2 },
+      ]);
+      mockedDeleteLocalBranch.mockImplementationOnce(() => {
+        throw new Error("Git deletion failed");
+      });
+      (mockOctokitPlus.getPullRequests as any).mockImplementation(() =>
+        (async function*() {
+          yield pr1;
+          yield pr2;
+        })()
+      );
+
+      await pruneLocalBranchesCommand.handler!({ dryRun: false, verbose: true, _: [], $0: "ghouls" });
+
+      // stderr is not a TTY here, so even in verbose mode there is no progress bar
+      expect(mockedProgressBar).not.toHaveBeenCalled();
+      expect(consoleLogSpy).toHaveBeenCalledWith("Scanning for local branches that can be safely deleted...");
+      expect(consoleErrorSpy).toHaveBeenCalledWith("  Error deleting feature-1: Git deletion failed");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: feature-2 (#2)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 1 local branch");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Failed to delete: 1 local branch (see errors above)");
+    });
+
+    it("should display progress information in verbose mode", async () => {
       const branches = [
         createLocalBranch("feature-1", "abc123"),
         createLocalBranch("feature-2", "def456"),
@@ -506,12 +579,13 @@ describe("PruneLocalBranches", () => {
       })();
       (mockOctokitPlus.getPullRequests as any).mockImplementation(() => asyncGenerator);
 
-      await pruneLocalBranchesCommand.handler!({ dryRun: false, _: [], $0: "ghouls" });
+      await pruneLocalBranchesCommand.handler!({ dryRun: false, verbose: true, _: [], $0: "ghouls" });
 
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 3 local branches");
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 1 merged pull requests");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Safe to delete: 2");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Unsafe to delete: 1");
+      expect(consoleLogSpy).toHaveBeenCalledWith("Found 2 local branches that can be safely deleted.");
+      expect(consoleLogSpy).toHaveBeenCalledWith("Skipping 1 unsafe branch:");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  - main (current branch)");
       expect(consoleLogSpy).toHaveBeenCalledWith("  Skipped (unsafe): 1");
     });
 
@@ -538,7 +612,7 @@ describe("PruneLocalBranches", () => {
       })();
       (mockOctokitPlus.getPullRequests as any).mockImplementation(() => asyncGenerator);
 
-      await pruneLocalBranchesCommand.handler!({ dryRun: false, _: [], $0: "ghouls" });
+      await pruneLocalBranchesCommand.handler!({ dryRun: false, verbose: true, _: [], $0: "ghouls" });
 
       // Should only count the merged PR
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 1 merged pull requests");
@@ -569,38 +643,50 @@ describe("PruneLocalBranches", () => {
       expect(passedPRs.get("deps")?.number).toBe(20);
     });
 
-    it("should use progress bar when TTY is available", async () => {
-      // Mock TTY as true
-      Object.defineProperty(process.stderr, "isTTY", {
-        value: true,
-        configurable: true,
+    describe("on a TTY", () => {
+      beforeEach(() => {
+        Object.defineProperty(process.stderr, "isTTY", {
+          value: true,
+          configurable: true,
+        });
+
+        const branches = [createLocalBranch("feature-1", "abc123")];
+        const pr1 = createPullRequest(1, "feature-1", "abc123", "merge-sha-1");
+
+        mockedGetLocalBranches.mockReturnValue(branches);
+        mockedGetCurrentBranch.mockReturnValue("main");
+        mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+        mockedFilterSafeBranches.mockReturnValue([
+          { branch: branches[0], safetyCheck: { safe: true }, matchingPR: pr1 },
+        ]);
+        (mockOctokitPlus.getPullRequests as any).mockImplementation(() =>
+          (async function*() {
+            yield pr1;
+          })()
+        );
       });
 
-      const branches = [createLocalBranch("feature-1", "abc123")];
-      const pr1 = createPullRequest(1, "feature-1", "abc123", "merge-sha-1");
+      it("should use a progress bar in verbose mode", async () => {
+        await pruneLocalBranchesCommand.handler!({ dryRun: false, verbose: true, _: [], $0: "ghouls" });
 
-      mockedGetLocalBranches.mockReturnValue(branches);
-      mockedGetCurrentBranch.mockReturnValue("main");
-      mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+        expect(mockedProgressBar).toHaveBeenCalledTimes(1);
+        const bar = mockedProgressBar.mock.instances[0];
+        expect(bar.interrupt).toHaveBeenCalledWith("Deleted: feature-1 (#1)");
+        expect(bar.terminate).toHaveBeenCalled();
+        // The regular messages still go to stdout
+        expect(consoleLogSpy).toHaveBeenCalledWith("Scanning for local branches that can be safely deleted...");
+        expect(consoleLogSpy).toHaveBeenCalledWith("Found 1 local branch");
+        expect(consoleLogSpy).toHaveBeenCalledWith("\nDeleting 1 local branch:");
+        expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 1 local branch");
+      });
 
-      mockedFilterSafeBranches.mockReturnValue([
-        { branch: branches[0], safetyCheck: { safe: true }, matchingPR: pr1 },
-      ]);
+      it("should print plain result lines without a progress bar by default", async () => {
+        await pruneLocalBranchesCommand.handler!({ dryRun: false, _: [], $0: "ghouls" });
 
-      // Mock async generator for getPullRequests
-      const asyncGenerator = (async function*() {
-        yield pr1;
-      })();
-      (mockOctokitPlus.getPullRequests as any).mockImplementation(() => asyncGenerator);
-
-      await pruneLocalBranchesCommand.handler!({ dryRun: false, _: [], $0: "ghouls" });
-
-      // When TTY is available, the code uses a progress bar
-      // Verify the regular console.log calls still happen (for non-progress messages)
-      expect(consoleLogSpy).toHaveBeenCalledWith("\nScanning for local branches that can be safely deleted...");
-      expect(consoleLogSpy).toHaveBeenCalledWith("Found 1 local branches");
-      expect(consoleLogSpy).toHaveBeenCalledWith("\nDeleting 1 branch:");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 1 branch");
+        expect(mockedProgressBar).not.toHaveBeenCalled();
+        expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: feature-1 (#1)");
+        expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 1 local branch");
+      });
     });
   });
 

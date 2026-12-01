@@ -48,6 +48,7 @@ const createPullRequest = (
 describe("PrunePullRequests (remote)", () => {
   let mockOctokitPlus: OctokitPlus;
   let consoleLogSpy: ReturnType<typeof vi.spyOn>;
+  let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
   let remoteShas: Map<string, string>;
 
   const givenPullRequests = (prs: PullRequest[]) => {
@@ -70,6 +71,7 @@ describe("PrunePullRequests (remote)", () => {
     // Interactive mode needs a terminal; tests that exercise the prompt run as if stdin were one
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
     consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     setTTY(false);
 
     remoteShas = new Map();
@@ -103,7 +105,7 @@ describe("PrunePullRequests (remote)", () => {
 
     expect(mockOctokitPlus.deleteReference).toHaveBeenCalledTimes(1);
     expect(mockOctokitPlus.deleteReference).toHaveBeenCalledWith(expect.objectContaining({ ref: "feature-1" }));
-    expect(consoleLogSpy).toHaveBeenCalledWith("Deleted: heads/feature-1 (PR #1)");
+    expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: heads/feature-1 (PR #1)");
   });
 
   it("never deletes the branch of a PR that was closed without merging, even though it has a merge_commit_sha", async () => {
@@ -114,7 +116,7 @@ describe("PrunePullRequests (remote)", () => {
 
     expect(mockOctokitPlus.getReference).not.toHaveBeenCalled();
     expect(mockOctokitPlus.deleteReference).not.toHaveBeenCalled();
-    expect(consoleLogSpy).toHaveBeenCalledWith("\nNo branches found that can be safely deleted.");
+    expect(consoleLogSpy).toHaveBeenCalledWith("No remote branches found that can be safely deleted.");
   });
 
   it.each([
@@ -155,21 +157,94 @@ describe("PrunePullRequests (remote)", () => {
 
     expect(mockedProgressBar).not.toHaveBeenCalled();
     expect(mockOctokitPlus.deleteReference).toHaveBeenCalledTimes(2);
-    expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 2 branches");
-    expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("Errors:"));
+    expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 2 remote branches");
+    expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("Failed to delete"));
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
   });
 
-  it("uses a progress bar on a TTY", async () => {
+  it("uses a progress bar on a TTY in verbose mode", async () => {
+    setTTY(true);
+    remoteShas.set("feature-7", "sha-7");
+    givenPullRequests([createPullRequest(7, "feature-7", "sha-7")]);
+
+    await run({ verbose: true });
+
+    expect(mockedProgressBar).toHaveBeenCalledTimes(1);
+    const bar = mockedProgressBar.mock.instances[0];
+    expect(bar.interrupt).toHaveBeenCalledWith("Deleted: heads/feature-7 (PR #7)");
+    expect(bar.terminate).toHaveBeenCalled();
+  });
+
+  it("prints plain result lines without a progress bar on a TTY by default", async () => {
     setTTY(true);
     remoteShas.set("feature-7", "sha-7");
     givenPullRequests([createPullRequest(7, "feature-7", "sha-7")]);
 
     await run();
 
-    expect(mockedProgressBar).toHaveBeenCalledTimes(1);
-    const bar = mockedProgressBar.mock.instances[0];
-    expect(bar.interrupt).toHaveBeenCalledWith("Deleted: heads/feature-7 (PR #7)");
-    expect(bar.terminate).toHaveBeenCalled();
+    expect(mockedProgressBar).not.toHaveBeenCalled();
+    expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: heads/feature-7 (PR #7)");
+  });
+
+  it("never uses a progress bar when stderr is not a TTY, even in verbose mode", async () => {
+    remoteShas.set("feature-7", "sha-7");
+    givenPullRequests([createPullRequest(7, "feature-7", "sha-7")]);
+
+    await run({ verbose: true });
+
+    expect(mockedProgressBar).not.toHaveBeenCalled();
+    expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: heads/feature-7 (PR #7)");
+  });
+
+  describe("output when nothing can be deleted", () => {
+    beforeEach(() => {
+      // Already deleted on the remote, so there is nothing to do
+      givenPullRequests([createPullRequest(10, "feature-10", "sha-10")]);
+    });
+
+    it("says so by default, without scanning detail", async () => {
+      await run();
+
+      expect(consoleLogSpy).toHaveBeenCalledWith("No remote branches found that can be safely deleted.");
+      expect(consoleLogSpy).not.toHaveBeenCalledWith("Scanning for remote branches that can be safely deleted...");
+      expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("Checked"));
+    });
+
+    it("adds scanning detail in verbose mode", async () => {
+      await run({ verbose: true });
+
+      expect(consoleLogSpy).toHaveBeenCalledWith("Scanning for remote branches that can be safely deleted...");
+      expect(consoleLogSpy).toHaveBeenCalledWith("Checked 1 merged pull requests from this repository");
+      expect(consoleLogSpy).toHaveBeenCalledWith("No remote branches found that can be safely deleted.");
+    });
+  });
+
+  describe("output when a deletion fails", () => {
+    beforeEach(() => {
+      remoteShas.set("feature-11", "sha-11");
+      remoteShas.set("feature-12", "sha-12");
+      givenPullRequests([createPullRequest(11, "feature-11", "sha-11"), createPullRequest(12, "feature-12", "sha-12")]);
+      (mockOctokitPlus.deleteReference as any).mockRejectedValueOnce(new Error("HTTP 422"));
+    });
+
+    it("reports the error on stderr and the failure in the summary by default", async () => {
+      await run();
+
+      expect(consoleErrorSpy).toHaveBeenCalledWith("  Error deleting heads/feature-11: HTTP 422");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Deleted: heads/feature-12 (PR #12)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 1 remote branch");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Failed to delete: 1 remote branch (see errors above)");
+      expect(consoleLogSpy).not.toHaveBeenCalledWith("Scanning for remote branches that can be safely deleted...");
+    });
+
+    it("reports the error the same way in verbose mode", async () => {
+      await run({ verbose: true });
+
+      expect(consoleLogSpy).toHaveBeenCalledWith("Scanning for remote branches that can be safely deleted...");
+      expect(consoleErrorSpy).toHaveBeenCalledWith("  Error deleting heads/feature-11: HTTP 422");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Successfully deleted: 1 remote branch");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Failed to delete: 1 remote branch (see errors above)");
+    });
   });
 
   it("does not delete anything in dry-run mode", async () => {
@@ -180,7 +255,8 @@ describe("PrunePullRequests (remote)", () => {
 
     expect(mockedInquirer.prompt).not.toHaveBeenCalled();
     expect(mockOctokitPlus.deleteReference).not.toHaveBeenCalled();
-    expect(consoleLogSpy).toHaveBeenCalledWith("[DRY RUN] Would delete: heads/feature-8 (PR #8)");
+    expect(consoleLogSpy).toHaveBeenCalledWith("  [DRY RUN] Would delete: heads/feature-8 (PR #8)");
+    expect(consoleLogSpy).toHaveBeenCalledWith("  Would delete: 1 remote branch");
   });
 
   describe("configuration", () => {
