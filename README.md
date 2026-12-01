@@ -188,6 +188,7 @@ The `local` command includes several safety checks to prevent accidental deletio
 - **SHA verification**: Only deletes branches where the local SHA matches the pull request head SHA
 - **Merge verification**: Only considers pull requests that were actually merged (not just closed)
 - **Unpushed commits protection**: Skips branches that have unpushed commits
+- **Squash and rebase merges**: Deletes with `git branch -d` first. Git refuses squash- and rebase-merged branches whose remote branch is gone, because their commits never land on the base branch. For those, ghouls force-deletes (`git branch -D`), but only if the branch still points at the merged pull request's head, and never a branch checked out in a worktree. The output marks these as `squash/rebase-merged`
 - **Dry-run mode**: Use `--dry-run` to see what would be deleted without making changes
 
 ### Example Output

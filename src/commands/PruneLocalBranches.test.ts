@@ -8,6 +8,7 @@ import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
 import {
   deleteLocalBranch,
+  forceDeleteBranchAtSha,
   getBranchStatus,
   getCurrentBranch,
   getLocalBranches,
@@ -37,6 +38,7 @@ const mockedGetGitRemote = vi.mocked(getGitRemote);
 const mockedGetLocalBranches = vi.mocked(getLocalBranches);
 const mockedGetCurrentBranch = vi.mocked(getCurrentBranch);
 const mockedDeleteLocalBranch = vi.mocked(deleteLocalBranch);
+const mockedForceDeleteBranchAtSha = vi.mocked(forceDeleteBranchAtSha);
 const mockedIsGitRepository = vi.mocked(isGitRepository);
 const mockedGetBranchStatus = vi.mocked(getBranchStatus);
 const mockedFilterSafeBranches = vi.mocked(filterSafeBranches);
@@ -503,6 +505,10 @@ describe("PruneLocalBranches", () => {
 
       // Once only: since vitest 4, restoreAllMocks no longer resets vi.fn implementations between tests
       mockedDeleteLocalBranch.mockImplementationOnce(() => {
+        throw new Error("git branch -d failed");
+      });
+      // The verified force delete (squash/rebase fallback) fails too, so the branch can't be deleted
+      mockedForceDeleteBranchAtSha.mockImplementationOnce(() => {
         throw new Error("Git deletion failed");
       });
 
@@ -534,6 +540,10 @@ describe("PruneLocalBranches", () => {
         { branch: branches[1], safetyCheck: { safe: true }, matchingPR: pr2 },
       ]);
       mockedDeleteLocalBranch.mockImplementationOnce(() => {
+        throw new Error("git branch -d failed");
+      });
+      // The verified force delete (squash/rebase fallback) fails too, so the branch can't be deleted
+      mockedForceDeleteBranchAtSha.mockImplementationOnce(() => {
         throw new Error("Git deletion failed");
       });
       (mockOctokitPlus.getPullRequests as any).mockImplementation(() =>
@@ -552,6 +562,65 @@ describe("PruneLocalBranches", () => {
       expect(consoleLogSpy).toHaveBeenCalledWith("  💀 Deleted: feature-2 (#2)");
       expect(consoleLogSpy).toHaveBeenCalledWith("  👻 Successfully deleted: 1 local branch");
       expect(consoleLogSpy).toHaveBeenCalledWith("  Failed to delete: 1 local branch (see errors above)");
+    });
+
+    describe("squash- and rebase-merged branches", () => {
+      const setUp = () => {
+        const branches = [createLocalBranch("feature-1", "abc123")];
+        const pr1 = createPullRequest(1, "feature-1", "abc123", "merge-sha-1");
+        mockedGetLocalBranches.mockReturnValue(branches);
+        mockedGetCurrentBranch.mockReturnValue("main");
+        mockedGetGitRemote.mockReturnValue({ owner: "owner", repo: "repo", host: "github.com" });
+        mockedFilterSafeBranches.mockReturnValue([
+          { branch: branches[0], safetyCheck: { safe: true }, matchingPR: pr1 },
+        ]);
+        (mockOctokitPlus.getPullRequests as any).mockImplementation(() =>
+          (async function*() {
+            yield pr1;
+          })()
+        );
+        return pr1;
+      };
+
+      it("uses git branch -d when git accepts it, without forcing", async () => {
+        setUp();
+
+        await pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" });
+
+        expect(mockedDeleteLocalBranch).toHaveBeenCalledWith("feature-1");
+        expect(mockedForceDeleteBranchAtSha).not.toHaveBeenCalled();
+        expect(consoleLogSpy).toHaveBeenCalledWith("  💀 Deleted: feature-1 (#1)");
+      });
+
+      it("falls back to a force delete pinned to the merged PR head when git branch -d refuses", async () => {
+        const pr1 = setUp();
+        mockedDeleteLocalBranch.mockImplementationOnce(() => {
+          throw new Error("error: the branch 'feature-1' is not fully merged");
+        });
+
+        await pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" });
+
+        expect(mockedForceDeleteBranchAtSha).toHaveBeenCalledWith("feature-1", pr1.head.sha);
+        expect(consoleLogSpy).toHaveBeenCalledWith("  💀 Deleted: feature-1 (#1, squash/rebase-merged)");
+        expect(consoleLogSpy).toHaveBeenCalledWith("  👻 Successfully deleted: 1 local branch");
+      });
+
+      it("reports an error and keeps the branch when it moved since it was checked", async () => {
+        setUp();
+        mockedDeleteLocalBranch.mockImplementationOnce(() => {
+          throw new Error("not fully merged");
+        });
+        mockedForceDeleteBranchAtSha.mockImplementationOnce(() => {
+          throw new Error("Failed to delete branch feature-1: it now points at 9999999, not the merged PR head abc123");
+        });
+
+        await pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" });
+
+        expect(consoleErrorSpy).toHaveBeenCalledWith(
+          "  Error deleting feature-1: Failed to delete branch feature-1: it now points at 9999999, not the merged PR head abc123",
+        );
+        expect(consoleLogSpy).toHaveBeenCalledWith("  Failed to delete: 1 local branch (see errors above)");
+      });
     });
 
     it("should display progress information in verbose mode", async () => {

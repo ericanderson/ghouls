@@ -129,6 +129,37 @@ export function deleteLocalBranch(branchName: string, force: boolean = false): v
 }
 
 /**
+ * Force-deletes a branch (`git branch -D`), but only while it still points at `expectedSha`.
+ *
+ * For squash- and rebase-merged pull requests, `git branch -d` refuses ("not fully merged") once the
+ * remote branch is gone, because the branch's own commits never land on the base branch. The caller
+ * must already have verified that `expectedSha` is the head of a merged pull request; re-reading the
+ * branch here makes sure nothing was committed to it in the meantime. `git branch -D` still refuses a
+ * branch that is checked out in any worktree.
+ */
+export function forceDeleteBranchAtSha(branchName: string, expectedSha: string): void {
+  const { stdout, exitCode } = execaSync("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`], {
+    timeout: 5000,
+    reject: false,
+  });
+  const currentSha = stdout.trim();
+
+  if (exitCode !== 0 || !currentSha) {
+    throw new Error(`Failed to delete branch ${branchName}: it no longer exists`);
+  }
+
+  if (currentSha !== expectedSha) {
+    throw new Error(
+      `Failed to delete branch ${branchName}: it now points at ${currentSha.slice(0, 7)}, not the merged PR head ${
+        expectedSha.slice(0, 7)
+      }`,
+    );
+  }
+
+  deleteLocalBranch(branchName, true);
+}
+
+/**
  * Returns the top-level directory of the current working tree, or null when not inside a git repository.
  * Asks git rather than looking for a `.git` directory, which is a file in linked worktrees and submodules.
  * Throws if git fails for any other reason, so a repository's configuration is never silently skipped.

@@ -6,7 +6,13 @@ import { filterSafeBranches, isPullRequestMerged } from "../utils/branchSafetyCh
 import { loadConfig } from "../utils/configLoader.js";
 import { createOctokitPlus } from "../utils/createOctokitPlus.js";
 import { getGitRemote } from "../utils/getGitRemote.js";
-import { deleteLocalBranch, getCurrentBranch, getLocalBranches, isGitRepository } from "../utils/localGitOperations.js";
+import {
+  deleteLocalBranch,
+  forceDeleteBranchAtSha,
+  getCurrentBranch,
+  getLocalBranches,
+  isGitRepository,
+} from "../utils/localGitOperations.js";
 import {
   countBranches,
   isVerbose,
@@ -17,6 +23,27 @@ import {
   verboseOutput,
 } from "../utils/outputFormatter.js";
 import { promptWithCancel } from "../utils/promptWithCancel.js";
+
+/**
+ * Deletes a branch that passed the safety checks.
+ *
+ * Tries `git branch -d` first, so git's own merge check still applies wherever it can. git refuses
+ * squash- and rebase-merged branches once their remote branch is gone, because their commits never
+ * land on the base branch; for those, fall back to a force delete that only succeeds while the branch
+ * still points at the merged pull request's head.
+ */
+export function deleteMergedBranch(branchName: string, matchingPR: PullRequest | undefined): "normal" | "forced" {
+  try {
+    deleteLocalBranch(branchName);
+    return "normal";
+  } catch (error) {
+    if (!matchingPR) {
+      throw error;
+    }
+    forceDeleteBranchAtSha(branchName, matchingPR.head.sha);
+    return "forced";
+  }
+}
 
 export const pruneLocalBranchesCommand: CommandModule = {
   handler: async (args: any) => {
@@ -248,8 +275,8 @@ class PruneLocalBranches {
         if (this.dryRun) {
           report(`[DRY RUN] Would delete: ${branch.name} (${prInfo})`);
         } else {
-          deleteLocalBranch(branch.name);
-          report(`💀 Deleted: ${branch.name} (${prInfo})`);
+          const how = deleteMergedBranch(branch.name, matchingPR);
+          report(`💀 Deleted: ${branch.name} (${prInfo}${how === "forced" ? ", squash/rebase-merged" : ""})`);
         }
         deletedCount++;
       } catch (error) {
