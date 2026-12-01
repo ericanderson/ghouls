@@ -234,30 +234,6 @@ export function readDefaultBranchHistory(defaultBranch: string): DefaultBranchHi
 }
 
 /**
- * origin's branches as origin reports them now (`git ls-remote --heads origin`), name to commit. Asking origin rather
- * than reading remote-tracking refs matters: a stale `origin/x` ref outlives the branch it tracked until a prune.
- * Returns the reason instead when origin can't be reached.
- */
-export function readRemoteBranches(): Map<string, string> | { error: string } {
-  const { stdout, stderr, exitCode, failed } = execaSync("git", ["ls-remote", "--heads", "origin"], {
-    timeout: 60000,
-    reject: false,
-  });
-  if (failed || exitCode !== 0) {
-    return { error: `git ls-remote origin failed: ${stderr.trim().split("\n")[0] || `git exited with ${exitCode}`}` };
-  }
-
-  const branches = new Map<string, string>();
-  for (const line of stdout.split("\n")) {
-    const [sha, ref] = line.trim().split("\t");
-    if (sha && ref?.startsWith("refs/heads/")) {
-      branches.set(ref.slice("refs/heads/".length), sha);
-    }
-  }
-  return branches;
-}
-
-/**
  * Whether `sha` is an ancestor of, or the same as, `other`. False when git can't tell (a commit it doesn't have).
  */
 export function isAncestorCommit(sha: string, other: string): boolean {

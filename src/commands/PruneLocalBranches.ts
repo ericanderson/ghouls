@@ -3,9 +3,9 @@ import type { CommandModule } from "yargs";
 import { getEffectiveConfig } from "../config/getEffectiveConfig.js";
 import { OctokitPlus, PullRequest } from "../OctokitPlus.js";
 import {
+  type ClosedPullRequestBackups,
   filterSafeBranches,
   isPullRequestMerged,
-  type RemoteCopies,
   type SafetyCheckResult,
 } from "../utils/branchSafetyChecks.js";
 import { loadConfig } from "../utils/configLoader.js";
@@ -20,7 +20,6 @@ import {
   isAncestorCommit,
   isGitRepository,
   readDefaultBranchHistory,
-  readRemoteBranches,
 } from "../utils/localGitOperations.js";
 import {
   countBranches,
@@ -53,8 +52,8 @@ export function deleteMergedBranch(branchName: string, checkedSha: string): "nor
 }
 
 /**
- * How a deleted branch is labelled: its pull request, the default branch that holds it, or the branch on origin that
- * still has it.
+ * How a deleted branch is labelled: its pull request, the default branch that holds it, or the closed pull request
+ * that still has it.
  */
 function describeMerge(matchingPR: PullRequest | undefined, safetyCheck: SafetyCheckResult): string {
   const parts = [];
@@ -64,8 +63,8 @@ function describeMerge(matchingPR: PullRequest | undefined, safetyCheck: SafetyC
   if (safetyCheck.mergedInto) {
     parts.push(`merged into ${safetyCheck.mergedInto}`);
   }
-  if (safetyCheck.keptOn) {
-    parts.push(`kept on ${safetyCheck.keptOn}`);
+  if (safetyCheck.keptIn) {
+    parts.push(`kept in ${safetyCheck.keptIn}`);
   }
   return parts.length > 0 ? parts.join(", ") : "no PR";
 }
@@ -187,9 +186,9 @@ class PruneLocalBranches {
       return;
     }
 
-    // Get merged PRs from GitHub
+    // Get closed PRs from GitHub: the merged ones, and the ones closed without merging that still hold commits
     verboseOutput("Fetching merged pull requests from GitHub...");
-    const mergedPRs = await this.getMergedPRsMap();
+    const { mergedPRs, unmergedByHead, unmergedByBranch } = await this.getClosedPullRequests();
     verboseOutput(`Found ${mergedPRs.size} merged pull requests`);
 
     // The default branch is always protected, whatever the configuration says
@@ -202,13 +201,18 @@ class PruneLocalBranches {
     const read = readDefaultBranchHistory(defaultBranch);
     let history: DefaultBranchHistory | undefined;
     if (read && "error" in read) {
-      outputWarning(`${read.error}. Only branches of merged pull requests are checked.`);
+      outputWarning(`${read.error}. Branches are not compared with origin/${defaultBranch}.`);
     } else {
       history = read;
     }
 
-    // A branch that a branch on origin still holds is safe too, unless it has an open pull request
-    const remote = await this.readRemoteCopies();
+    // A branch that a pull request closed without merging still holds is safe too, unless it has an open pull request
+    const backups: ClosedPullRequestBackups = {
+      byHead: unmergedByHead,
+      byBranch: unmergedByBranch,
+      openPullRequests: await this.getOpenPullRequests(),
+      isAncestor: isAncestorCommit,
+    };
 
     // Filter branches for safety
     const branchAnalysis = filterSafeBranches(
@@ -217,7 +221,7 @@ class PruneLocalBranches {
       mergedPRs,
       effectiveConfig,
       history,
-      remote,
+      backups,
     );
     const safeBranches = branchAnalysis.filter(analysis => analysis.safetyCheck.safe);
     const unsafeBranches = branchAnalysis.filter(analysis => !analysis.safetyCheck.safe);
@@ -319,7 +323,7 @@ class PruneLocalBranches {
           const how = deleteMergedBranch(branch.name, branch.sha);
           // A forced delete of a branch the default branch holds needs no label: git only refused it because HEAD
           // does not contain it
-          const squashed = how === "forced" && !safetyCheck.mergedInto && !safetyCheck.keptOn;
+          const squashed = how === "forced" && !safetyCheck.mergedInto && !safetyCheck.keptIn;
           report(`💀 Deleted: ${branch.name} (${prInfo}${squashed ? ", squash/rebase-merged" : ""})`);
         }
         deletedCount++;
@@ -354,20 +358,10 @@ class PruneLocalBranches {
   }
 
   /**
-   * origin's branches and the open pull requests, for the remote-copy rule. Without them that rule is skipped, with a
-   * warning when origin could not be read.
+   * The open pull requests by head branch name, for the closed-PR rule's guard.
    */
-  private async readRemoteCopies(): Promise<RemoteCopies | undefined> {
-    const branches = readRemoteBranches();
-    if (!branches) {
-      return undefined;
-    }
-    if ("error" in branches) {
-      outputWarning(`${branches.error}. Branches are not compared with origin's.`);
-      return undefined;
-    }
-
-    const openPullRequests = new Map<string, number>();
+  private async getOpenPullRequests(): Promise<Map<string, number>> {
+    const open = new Map<string, number>();
     for await (
       const pr of this.octokitPlus.getPullRequests({
         repo: this.repo,
@@ -376,14 +370,23 @@ class PruneLocalBranches {
         state: "open",
       })
     ) {
-      openPullRequests.set(pr.head.ref, pr.number);
+      open.set(pr.head.ref, pr.number);
     }
-
-    return { branches, openPullRequests, isAncestor: isAncestorCommit };
+    return open;
   }
 
-  private async getMergedPRsMap(): Promise<Map<string, PullRequest>> {
+  /**
+   * One pass over the closed pull requests: the merged ones by head branch name, and the ones closed without merging,
+   * whose commits GitHub keeps under the pull request.
+   */
+  private async getClosedPullRequests(): Promise<{
+    mergedPRs: Map<string, PullRequest>;
+    unmergedByHead: Map<string, number>;
+    unmergedByBranch: Map<string, { number: number; sha: string }>;
+  }> {
     const mergedPRs = new Map<string, PullRequest>();
+    const unmergedByHead = new Map<string, number>();
+    const unmergedByBranch = new Map<string, { number: number; sha: string }>();
 
     const pullRequests = this.octokitPlus.getPullRequests({
       repo: this.repo,
@@ -395,13 +398,22 @@ class PruneLocalBranches {
     });
 
     for await (const pr of pullRequests) {
-      // Only include merged PRs (closed-but-unmerged PRs also carry a merge_commit_sha)
-      // PRs arrive most recently updated first; keep that one when a branch name was reused
-      if (isPullRequestMerged(pr) && !mergedPRs.has(pr.head.ref)) {
-        mergedPRs.set(pr.head.ref, pr);
+      // Merged means merged_at is set (closed-but-unmerged PRs also carry a merge_commit_sha).
+      // PRs arrive most recently updated first; keep that one when a branch name was reused.
+      if (isPullRequestMerged(pr)) {
+        if (!mergedPRs.has(pr.head.ref)) {
+          mergedPRs.set(pr.head.ref, pr);
+        }
+      } else {
+        if (!unmergedByHead.has(pr.head.sha)) {
+          unmergedByHead.set(pr.head.sha, pr.number);
+        }
+        if (!unmergedByBranch.has(pr.head.ref)) {
+          unmergedByBranch.set(pr.head.ref, { number: pr.number, sha: pr.head.sha });
+        }
       }
     }
 
-    return mergedPRs;
+    return { mergedPRs, unmergedByHead, unmergedByBranch };
   }
 }
