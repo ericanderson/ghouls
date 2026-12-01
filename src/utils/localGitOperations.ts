@@ -175,6 +175,27 @@ export interface DefaultBranchHistory {
   containedTips: Set<string>;
   /** The commits on the default branch's first-parent line: the ones it moved through itself */
   firstParentLine: Set<string>;
+  /**
+   * When a local branch was last created or moved, in milliseconds, from its reflog; undefined when the reflog has
+   * nothing (expired, or turned off). Without this function, such branches are always kept.
+   */
+  lastMoved?: (branchName: string) => number | undefined;
+  /** The current time in milliseconds, to compare with `lastMoved` */
+  now?: number;
+}
+
+/**
+ * When a local branch was last created or moved, from the newest entry of its reflog, in milliseconds. Undefined when
+ * the reflog has no entry or can't be read.
+ */
+export function readBranchLastMoved(branchName: string): number | undefined {
+  const { stdout, exitCode } = execaSync(
+    "git",
+    ["reflog", "show", "--date=unix", "-n", "1", "--format=%gd", `refs/heads/${branchName}`, "--"],
+    { timeout: 5000, reject: false },
+  );
+  const seconds = exitCode === 0 ? /@\{(\d+)\}\s*$/.exec(stdout.trim())?.[1] : undefined;
+  return seconds ? Number(seconds) * 1000 : undefined;
 }
 
 /**
@@ -207,6 +228,8 @@ export function readDefaultBranchHistory(defaultBranch: string): DefaultBranchHi
     ref: `origin/${defaultBranch}`,
     containedTips: lines(tips.stdout),
     firstParentLine: lines(firstParent.stdout),
+    lastMoved: readBranchLastMoved,
+    now: Date.now(),
   };
 }
 

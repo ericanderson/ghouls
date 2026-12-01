@@ -101,10 +101,27 @@ describe("branches origin's default branch already holds, with real git", () => 
     const result = verdicts(read());
 
     expect(result.merged).toEqual({ safe: true, mergedInto: "origin/main" });
-    expect(result.fresh).toEqual({ safe: false, reason: "no commits of its own" });
+    expect(result.fresh).toEqual({
+      safe: false,
+      reason: "no commits of its own, created or moved in the last 7 days",
+    });
     expect(result.unmerged).toEqual({ safe: false, reason: "no merged PR" });
     // A squash merge leaves the branch's own commit off main: only the pull-request rule can clear it
     expect(result.squashed).toEqual({ safe: false, reason: "no merged PR" });
+  });
+
+  it("deletes a branch with no commits of its own once its reflog shows no move for 7 days", () => {
+    // The reflog entry takes the committer date, so this branch was "created" 30 days ago
+    execaSync("git", ["branch", "leftover", "main"], {
+      cwd: clone,
+      env: { GIT_COMMITTER_DATE: `${Math.floor(Date.now() / 1000) - 30 * 24 * 60 * 60} +0000` },
+    });
+    git(clone, "branch", "recent", "main");
+
+    const result = verdicts(read());
+
+    expect(result.leftover).toEqual({ safe: true, mergedInto: "origin/main" });
+    expect(result.recent.safe).toBe(false);
   });
 
   it("force-deletes a branch origin/main holds when HEAD does not, pinned to the checked commit", () => {
