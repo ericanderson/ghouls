@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [master, main]
+  # Every PR, whatever its base, so stacked PRs get checked too
   pull_request:
-    branches: [master, main]
 
 jobs:
   build:
@@ -50,6 +50,9 @@ jobs:
 
       - name: Build TypeScript
         run: pnpm run compile
+
+      - name: Run tests
+        run: pnpm test
 
       - name: Check for build artifacts
         run: |
