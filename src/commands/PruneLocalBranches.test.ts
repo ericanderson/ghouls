@@ -135,6 +135,8 @@ describe("PruneLocalBranches", () => {
     mockedIsGitRepository.mockReturnValue(true);
     // No configuration files by default
     mockedLoadConfig.mockReturnValue({});
+    // No history from origin unless a test sets one (clearAllMocks keeps return values a previous test set)
+    mockedReadDefaultBranchHistory.mockReset();
   });
 
   afterEach(() => {
@@ -374,9 +376,9 @@ describe("PruneLocalBranches", () => {
 
       // Skip reasons are shown by default, without --verbose
       expect(consoleLogSpy).toHaveBeenCalledWith("No local branches are safe to delete.");
-      expect(consoleLogSpy).toHaveBeenCalledWith("Skipping 2 unsafe branches:");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  - main (current branch)");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  - develop (protected branch)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("Kept: protected (2)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  main     current branch");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  develop  protected branch");
       // Scanning progress is verbose-only
       expect(consoleLogSpy).not.toHaveBeenCalledWith("Scanning for local branches that can be safely deleted...");
       expect(consoleLogSpy).not.toHaveBeenCalledWith("Found 2 local branches");
@@ -402,9 +404,9 @@ describe("PruneLocalBranches", () => {
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 2 local branches");
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 0 merged pull requests");
       expect(consoleLogSpy).toHaveBeenCalledWith("No local branches are safe to delete.");
-      expect(consoleLogSpy).toHaveBeenCalledWith("Skipping 2 unsafe branches:");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  - main (current branch)");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  - develop (protected branch)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("Kept: protected (2)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  main     current branch");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  develop  protected branch");
     });
 
     it("should delete safe branches in non-dry-run mode", async () => {
@@ -489,7 +491,7 @@ describe("PruneLocalBranches", () => {
       await pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" });
 
       expect(mockedDeleteLocalBranch).not.toHaveBeenCalled();
-      expect(consoleLogSpy).toHaveBeenCalledWith("  - feature-no-pr (no merged PR)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  feature-no-pr  no merged PR");
       expect(consoleLogSpy).toHaveBeenCalledWith("No local branches are safe to delete.");
     });
 
@@ -748,9 +750,9 @@ describe("PruneLocalBranches", () => {
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 3 local branches");
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 1 merged pull requests");
       expect(consoleLogSpy).toHaveBeenCalledWith("Found 2 local branches that can be safely deleted.");
-      expect(consoleLogSpy).toHaveBeenCalledWith("Skipping 1 unsafe branch:");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  - main (current branch)");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  Skipped (unsafe): 1");
+      expect(consoleLogSpy).toHaveBeenCalledWith("Kept: protected (1)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  main  current branch");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  Kept: 1");
     });
 
     it("should only process merged PRs", async () => {
@@ -918,9 +920,9 @@ describe("PruneLocalBranches", () => {
       // The empty list replaced the other defaults, so develop goes; the minimum stays
       expect(mockedDeleteLocalBranch).toHaveBeenCalledTimes(1);
       expect(mockedDeleteLocalBranch).toHaveBeenCalledWith("develop");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  - trunk (protected branch)");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  - main (protected branch)");
-      expect(consoleLogSpy).toHaveBeenCalledWith("  - master (protected branch)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  trunk   protected branch");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  main    protected branch");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  master  protected branch");
     });
 
     it("protects nested release branches by default", async () => {
@@ -936,7 +938,7 @@ describe("PruneLocalBranches", () => {
       await pruneLocalBranchesCommand.handler!({ dryRun: false, force: true, _: [], $0: "ghouls" });
 
       expect(mockedDeleteLocalBranch).not.toHaveBeenCalled();
-      expect(consoleLogSpy).toHaveBeenCalledWith("  - release/2024/q1 (protected branch)");
+      expect(consoleLogSpy).toHaveBeenCalledWith("  release/2024/q1  protected branch");
     });
   });
 

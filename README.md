@@ -18,9 +18,12 @@ $ git branch
 
 $ ghouls local --force
 Found 5 local branches that can be safely deleted.
-Skipping 2 unsafe branches:
-  - main (current branch)
-  - experiment/new-parser (no merged PR)
+
+Kept: protected (1)
+  main  current branch
+
+Kept: other (1)
+  experiment/new-parser  no merged PR, commits not in origin/main
 
 Deleting 5 local branches:
   💀 Deleted: feat/dark-mode (#212)
@@ -31,7 +34,7 @@ Deleting 5 local branches:
 
 Summary:
   👻 Successfully deleted: 5 local branches
-  Skipped (unsafe): 2
+  Kept: 2
 
 $ git branch
   experiment/new-parser
@@ -91,9 +94,13 @@ A local branch is deleted only if it is not the current branch, no other worktre
 
 - **It is exactly what a merged pull request merged:** the pull request was merged (closed-but-unmerged ones don't count), the branch still points at its head, and it has no unpushed commits. This covers squash and rebase merges.
 - **The default branch already holds all of it:** its tip is an ancestor of `origin/<default branch>`, the same test `git branch -d` uses, so nothing only the branch holds can be lost. This catches a local copy that is behind or past its pull request's head when the extra commits were merged too, and branches merged without a pull request. A branch with no commits of its own, whose tip is on the default branch's own history (such as a branch created from `main`), goes only once its reflog shows it was not created or moved in the last 7 days; until then it is kept (`no commits of its own, created or moved in the last 7 days`), since someone may have just created it to start work. This applies even when an old merged pull request used the same branch name; only a branch fast-forwarded to its own pull request's merge commit skips the wait. A branch whose reflog was expired counts as idle. One with no reflog at all (reflogs turned off) is judged by its tip commit's date instead, so a branch just created from the current default branch still waits. A branch whose reflog is the last way back to commits it no longer points at (for example after `git branch -f`) is kept. Only the name is lost: `git branch <name> <sha>` brings it back, because the commit stays in the default branch. The output labels these `merged into origin/main`.
-- **A pull request closed without merging still holds all of it:** the branch is at exactly the head of a closed, unmerged pull request (whatever that pull request's branch was called), or behind the head of the closed pull request for its own name. GitHub keeps a pull request's commits even after its branch is deleted, so the work stays reachable from the pull request. A branch that only a branch on origin holds is not enough, since anyone can delete that branch later. A branch with an open pull request is kept (`PR #N is open`). The output labels these `kept in closed PR #N`, which is where to find the work again.
+- **A pull request closed without merging still holds all of it:** the branch is at exactly the head of a closed, unmerged pull request (whatever that pull request's branch was called), or behind the head of the closed pull request for its own name. GitHub keeps a pull request's commits even after its branch is deleted, so the work stays reachable from the pull request. A branch that only a branch on origin holds is not enough, since anyone can delete that branch later. A branch with an open pull request is kept (`open PR #N`). The output labels these `kept in closed PR #N`, which is where to find the work again.
 
-Otherwise the branch is skipped, and the output says why, for example `SHA mismatch with PR head` for commits added after a squash merge, `no merged PR`, or `checked out in worktree <path>`.
+Otherwise the branch is kept, and the output says why, in three groups, each with its count:
+
+- **protected:** the current branch and protected branch names;
+- **checked out in a worktree:** with the worktree's path, shown relative to the repository or with `~` where that is shorter. `ghouls worktrees` removes the merged ones, which frees their branches;
+- **other:** with the reason, for example `open PR #205`, `no merged PR, commits not in origin/main`, or `SHA mismatch with PR head` for commits added after a squash merge.
 
 Before checking, Ghouls runs `git fetch origin` (also with `--dry-run`; it only updates remote-tracking refs), so it compares against the default branch as it is now. If the fetch fails, it says so and skips the default-branch rule.
 
@@ -200,8 +207,9 @@ Summary:
 
 === Phase 3: Local Branch Cleanup ===
 Found 2 local branches that can be safely deleted.
-Skipping 1 unsafe branch:
-  - main (current branch)
+
+Kept: protected (1)
+  main  current branch
 
 Deleting 2 local branches:
   💀 Deleted: feature/old-feature (#101)
@@ -209,7 +217,7 @@ Deleting 2 local branches:
 
 Summary:
   👻 Successfully deleted: 2 local branches
-  Skipped (unsafe): 1
+  Kept: 1
 
 === Combined Cleanup Summary ===
 Remote cleanup: ✅ Success
@@ -245,7 +253,7 @@ Deleting 2 local branches:
 Summary:
   👻 Successfully deleted: 1 local branch
   Failed to delete: 1 local branch (see errors above)
-  Skipped (unsafe): 0
+  Kept: 0
 ```
 
 # Configuration

@@ -224,7 +224,7 @@ describe("branchSafetyChecks", () => {
 
         const result = isBranchSafeToDelete(branch, "main", undefined, defaults, history(["other"]));
 
-        expect(result).toEqual({ safe: false, reason: "no merged PR" });
+        expect(result).toEqual({ safe: false, reason: "no merged PR, commits not in origin/main" });
       });
 
       it("allows a branch behind or past its merged PR's head when the default branch holds it", () => {
@@ -352,7 +352,7 @@ describe("branchSafetyChecks", () => {
 
       it("keeps a branch with an open PR", () => {
         const b = backups({ heads: { abc123: 93 }, open: { abandoned: 12 } });
-        expect(check(createLocalBranch("abandoned", "abc123"), b)).toEqual({ safe: false, reason: "PR #12 is open" });
+        expect(check(createLocalBranch("abandoned", "abc123"), b)).toEqual({ safe: false, reason: "open PR #12" });
       });
 
       it("never overrides the current, protected or worktree checks", () => {

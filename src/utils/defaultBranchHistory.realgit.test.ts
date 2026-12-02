@@ -104,9 +104,9 @@ describe("branches origin's default branch already holds, with real git", () => 
       safe: false,
       reason: "no commits of its own, created or moved in the last 7 days",
     });
-    expect(result.unmerged).toEqual({ safe: false, reason: "no merged PR" });
+    expect(result.unmerged).toEqual({ safe: false, reason: "no merged PR, commits not in origin/main" });
     // A squash merge leaves the branch's own commit off main: only the pull-request rule can clear it
-    expect(result.squashed).toEqual({ safe: false, reason: "no merged PR" });
+    expect(result.squashed).toEqual({ safe: false, reason: "no merged PR, commits not in origin/main" });
   });
 
   it("deletes a branch with no commits of its own once its reflog shows no move for 7 days", () => {
@@ -219,6 +219,6 @@ describe("branches origin's default branch already holds, with real git", () => 
 
     expect(result.abandoned).toEqual({ safe: true, keptIn: "closed PR #124" });
     expect(result["abandoned-ahead"]).toEqual({ safe: true, keptIn: "closed PR #124" });
-    expect(result["pushed-only"]).toEqual({ safe: false, reason: "no merged PR" });
+    expect(result["pushed-only"]).toEqual({ safe: false, reason: "no merged PR, commits not in origin/main" });
   });
 });

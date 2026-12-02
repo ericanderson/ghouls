@@ -12,6 +12,10 @@ export interface SafetyCheckResult {
   keptIn?: string;
 }
 
+/** The reasons `isBranchSafeToDelete` gives for the current branch and for a protected name */
+export const CURRENT_BRANCH_REASON = "current branch";
+export const PROTECTED_BRANCH_REASON = "protected branch";
+
 /**
  * Returns why a branch name must never be deleted, or undefined if the name itself is not protected.
  * Shared by local and remote pruning, so both apply the same effective configuration.
@@ -20,17 +24,17 @@ export function getProtectedBranchReason(branchName: string, config: EffectiveCo
   // main, master and the repository's default branch, whatever the configuration says
   const branchLower = branchName.toLowerCase();
   if (config.alwaysProtectedBranches.some(name => name.toLowerCase() === branchLower)) {
-    return "protected branch";
+    return PROTECTED_BRANCH_REASON;
   }
 
   // Configured (or default) names and glob patterns, case-insensitive. Exact names are compared
   // directly too: micromatch only matches a name containing glob characters (e.g. "fix(urgent)")
   // literally when the case matches exactly.
   if (config.protectedBranches.some(pattern => pattern.toLowerCase() === branchLower)) {
-    return "protected branch";
+    return PROTECTED_BRANCH_REASON;
   }
   if (micromatch.isMatch(branchName, config.protectedBranches, { nocase: true, dot: true })) {
-    return "protected branch";
+    return PROTECTED_BRANCH_REASON;
   }
 
   return undefined;
@@ -67,7 +71,7 @@ export function isBranchSafeToDelete(
   if (branch.isCurrent || branch.name === currentBranch) {
     return {
       safe: false,
-      reason: "current branch",
+      reason: CURRENT_BRANCH_REASON,
     };
   }
 
@@ -109,7 +113,22 @@ export function isBranchSafeToDelete(
     return { safe: true, mergedInto: history.ref };
   }
 
-  return (backups && checkClosedPullRequestBackup(branch, backups)) ?? byPullRequest;
+  const byBackup = backups && checkClosedPullRequestBackup(branch, backups);
+  if (byBackup) {
+    return byBackup;
+  }
+
+  // Say more than "no merged PR" where it is known: someone is working on it, or its work is not in main
+  if (!matchingPR) {
+    const openPR = backups?.openPullRequests.get(branch.name);
+    if (openPR !== undefined) {
+      return { safe: false, reason: `open PR #${openPR}` };
+    }
+    if (history) {
+      return { safe: false, reason: `no merged PR, commits not in ${history.ref}` };
+    }
+  }
+  return byPullRequest;
 }
 
 /** A branch with no commits of its own may go once it has not been created or moved for this long */
@@ -205,7 +224,7 @@ function checkClosedPullRequestBackup(
   if (openPR !== undefined) {
     return {
       safe: false,
-      reason: `PR #${openPR} is open`,
+      reason: `open PR #${openPR}`,
     };
   }
 
